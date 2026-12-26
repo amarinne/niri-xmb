@@ -30,7 +30,7 @@ struct CachedGlyph {
 }
 
 struct LayoutEntry {
-    glyphs: Vec<(GlyphKey, f32, f32)>,
+    glyphs: Vec<(u32, f32, f32)>,
     advance: f32,
 }
 
@@ -38,7 +38,8 @@ pub struct TextRenderer {
     fonts: Vec<Font>,
     layout: Layout,
     has_nerd_font: bool,
-    glyph_cache: HashMap<GlyphKey, CachedGlyph>,
+    glyph_index: HashMap<GlyphKey, u32>,
+    glyph_table: Vec<CachedGlyph>,
     /// Keyed by `(size_key -> string)` so lookups borrow `&str` without allocating.
     measure_cache: HashMap<u16, HashMap<Box<str>, (f32, u64)>>,
     measure_cache_count: usize,
@@ -110,13 +111,30 @@ impl TextRenderer {
             fonts,
             layout: Layout::new(CoordinateSystem::PositiveYDown),
             has_nerd_font,
-            glyph_cache: HashMap::with_capacity(256),
+            glyph_index: HashMap::with_capacity(256),
+            glyph_table: Vec::with_capacity(256),
             measure_cache: HashMap::with_capacity(8),
             measure_cache_count: 0,
             layout_cache: HashMap::with_capacity(8),
             layout_cache_count: 0,
             cache_clock: 0,
         }
+    }
+
+    fn ensure_glyph_id(&mut self, key: GlyphKey, size: f32) -> u32 {
+        if let Some(&id) = self.glyph_index.get(&key) {
+            return id;
+        }
+        let fi = key.0 as usize;
+        let (metrics, bitmap) = self.fonts[fi].rasterize(key.1, size);
+        let id = self.glyph_table.len() as u32;
+        self.glyph_table.push(CachedGlyph {
+            width: metrics.width,
+            height: metrics.height,
+            bitmap,
+        });
+        self.glyph_index.insert(key, id);
+        id
     }
 
     /// Draw text, returns advance width in pixels.
@@ -146,15 +164,14 @@ impl TextRenderer {
         let size_key = (size * 2.0).round() as u16;
 
         self.cache_clock += 1;
-        let cache_hit = self
+        let clock = self.cache_clock;
+        let needs_insert = !self
             .layout_cache
             .get(&size_key)
             .is_some_and(|bucket| bucket.contains_key(text));
-        if !cache_hit {
-            let mut entry = LayoutEntry {
-                glyphs: Vec::new(),
-                advance: 0.0,
-            };
+        if needs_insert {
+            let mut raw_glyphs: Vec<(GlyphKey, f32, f32)> = Vec::new();
+            let mut advance = 0.0f32;
             let fonts_ref: Vec<&Font> = self.fonts.iter().collect();
             let has_nf = self.has_nerd_font;
             for_each_run(text, has_nf, |run_text, font_idx| {
@@ -162,14 +179,10 @@ impl TextRenderer {
                 self.layout.reset(&Default::default());
                 self.layout
                     .append(&fonts_ref, &TextStyle::new(run_text, size, fi));
-                let base = entry.advance;
+                let base = advance;
                 for gl in self.layout.glyphs() {
                     let fi_a = gl.font_index.min(fonts_ref.len() - 1);
-                    entry.glyphs.push((
-                        GlyphKey(fi_a as u8, gl.parent, size_key),
-                        base + gl.x,
-                        gl.y,
-                    ));
+                    raw_glyphs.push((GlyphKey(fi_a as u8, gl.parent, size_key), base + gl.x, gl.y));
                 }
                 let run_w = self
                     .layout
@@ -177,13 +190,16 @@ impl TextRenderer {
                     .iter()
                     .map(|g| g.x + g.width as f32)
                     .fold(0.0f32, f32::max);
-                entry.advance += run_w;
+                advance += run_w;
             });
+            let mut glyphs = Vec::with_capacity(raw_glyphs.len());
+            for (key, gx, gy) in raw_glyphs {
+                let id = self.ensure_glyph_id(key, size);
+                glyphs.push((id, gx, gy));
+            }
+            let entry = LayoutEntry { glyphs, advance };
             let bucket = self.layout_cache.entry(size_key).or_default();
-            if bucket
-                .insert(text.into(), (entry, self.cache_clock))
-                .is_none()
-            {
+            if bucket.insert(text.into(), (entry, clock)).is_none() {
                 self.layout_cache_count += 1;
             }
             evict_least_recently_used(
@@ -193,49 +209,21 @@ impl TextRenderer {
             );
         }
 
-        let clock = self.cache_clock;
-        let entry_slot = self
+        let slot = self
             .layout_cache
             .get_mut(&size_key)
             .and_then(|bucket| bucket.get_mut(text))
             .expect("layout entry just inserted");
-        entry_slot.1 = clock;
-
-        // Fast check avoids allocating `missing` when all glyphs are already cached.
-        let any_missing = entry_slot
-            .0
-            .glyphs
-            .iter()
-            .any(|(key, _, _)| !self.glyph_cache.contains_key(key));
-        if any_missing {
-            let missing: Vec<GlyphKey> = entry_slot
-                .0
-                .glyphs
-                .iter()
-                .map(|(key, _, _)| *key)
-                .filter(|key| !self.glyph_cache.contains_key(key))
-                .collect();
-            for key in missing {
-                let fi = key.0 as usize;
-                let (metrics, bitmap) = self.fonts[fi].rasterize(key.1, size);
-                self.glyph_cache.insert(
-                    key,
-                    CachedGlyph {
-                        width: metrics.width,
-                        height: metrics.height,
-                        bitmap,
-                    },
-                );
-            }
-        }
-
-        let entry = &self.layout_cache[&size_key][text].0;
+        slot.1 = clock;
+        let entry = &slot.0;
         let advance = entry.advance;
+        let glyph_table = &self.glyph_table;
+        let rgb_64 = (r as u64) | ((g as u64) << 16) | ((b as u64) << 32) | (255u64 << 48);
 
         let pixels = pixmap.pixels_mut();
         let pw_usize = pw as usize;
-        for (gk, rel_x, rel_y) in &entry.glyphs {
-            let cached = &self.glyph_cache[gk];
+        for &(glyph_id, rel_x, rel_y) in &entry.glyphs {
+            let cached = &glyph_table[glyph_id as usize];
             if cached.width == 0 || cached.height == 0 {
                 continue;
             }
@@ -264,17 +252,30 @@ impl TextRenderer {
                     if coverage == 0 {
                         continue;
                     }
-                    let src_a = div255(coverage as u32 * a);
+                    let src_a = if a == 255 {
+                        coverage as u64
+                    } else {
+                        div255(coverage as u32 * a) as u64
+                    };
                     if src_a == 0 {
                         continue;
                     }
-                    let inv_a = 255 - src_a;
-                    let da = (src_a + div255(dst.alpha() as u32 * inv_a)).min(255);
-                    let dr = div255(r * src_a + dst.red() as u32 * inv_a).min(da);
-                    let dg = div255(g * src_a + dst.green() as u32 * inv_a).min(da);
-                    let db = div255(b * src_a + dst.blue() as u32 * inv_a).min(da);
+                    let dst_a = dst.alpha();
+                    let out = if dst_a == 0 || src_a == 255 {
+                        div255_u64(rgb_64 * src_a)
+                    } else {
+                        let dst_64 = (dst.red() as u64)
+                            | ((dst.green() as u64) << 16)
+                            | ((dst.blue() as u64) << 32)
+                            | ((dst_a as u64) << 48);
+                        div255_u64(rgb_64 * src_a + dst_64 * (255 - src_a))
+                    };
+                    let oa = (out >> 48) as u8;
                     *dst = tiny_skia::PremultipliedColorU8::from_rgba(
-                        dr as u8, dg as u8, db as u8, da as u8,
+                        (out as u8).min(oa),
+                        ((out >> 16) as u8).min(oa),
+                        ((out >> 32) as u8).min(oa),
+                        oa,
                     )
                     .unwrap_or(*dst);
                 }
@@ -338,6 +339,13 @@ impl TextRenderer {
 #[inline(always)]
 fn div255(x: u32) -> u32 {
     (x + 1 + (x >> 8)) >> 8
+}
+
+#[inline(always)]
+fn div255_u64(x: u64) -> u64 {
+    const ONE_16: u64 = 0x0001_0001_0001_0001;
+    const MASK_8: u64 = 0x00FF_00FF_00FF_00FF;
+    ((x + ONE_16 + ((x >> 8) & MASK_8)) >> 8) & MASK_8
 }
 
 /// Fontdue compiles every glyph outline up front at `scale`. UI labels and

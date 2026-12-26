@@ -3,11 +3,31 @@ use super::geometry::Rect;
 use crate::anim::lerp;
 use crate::config::{Config, UrgentIndicator};
 use crate::draw::{
-    IconBitmap, RoundedRect, blit_icon_alpha, fill_circle, fill_radial_glow, fill_rounded_rect,
-    perceived_luminance, stroke_rounded_rect, stroke_rounded_rect_vertical_gradient,
+    IconBitmap, RoundedRect, blit_icon_alpha, blit_premult_icon_alpha, fill_circle,
+    fill_radial_glow, fill_rounded_rect, perceived_luminance, stroke_rounded_rect,
+    stroke_rounded_rect_vertical_gradient,
 };
 use crate::model::{OutputModel, WindowModel, WorkspaceModel};
 use tiny_skia::{Color, Pixmap};
+
+const FLOATING_BACKING_CACHE_LIMIT: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct FloatingBackingKey {
+    radius_bits: u32,
+    scale_bits: u32,
+    fill: [u32; 4],
+    ring: [u32; 4],
+}
+
+fn color_bits(color: Color) -> [u32; 4] {
+    [
+        color.red().to_bits(),
+        color.green().to_bits(),
+        color.blue().to_bits(),
+        color.alpha().to_bits(),
+    ]
+}
 
 /// Emphasis, selection/hover state, and base opacity for rendering a window icon.
 #[derive(Debug, Clone, Copy)]
@@ -68,13 +88,17 @@ impl Renderer {
         alpha: f32,
     ) {
         let alpha = alpha.clamp(0.0, 1.0);
+        if alpha <= 0.0 {
+            return;
+        }
         let cx = rect.x + rect.width * 0.5;
         let cy = rect.y + rect.height * 0.5;
         let radius = rect.width * 0.56;
-        let mut color = config.style.floating_backing.get();
-        color.set_alpha(color.alpha() * alpha);
-        fill_circle(pixmap, cx, cy, radius, color, self.render_scale);
-
+        if !radius.is_finite() || radius <= 0.0 {
+            return;
+        }
+        let scale = self.render_scale;
+        let fill_color = config.style.floating_backing.get();
         let bg = config.style.background.get();
         let ring_base = floating_ring_color(config);
         let ring_alpha = if relative_luminance(bg) > 0.5 {
@@ -83,8 +107,47 @@ impl Renderer {
             0.78
         };
         let mut ring = ring_base;
-        ring.set_alpha(ring.alpha() * ring_alpha * alpha);
-        stroke_dashed_circle(pixmap, cx, cy, radius, ring, 1.25, self.render_scale);
+        ring.set_alpha(ring.alpha() * ring_alpha);
+
+        let key = FloatingBackingKey {
+            radius_bits: radius.to_bits(),
+            scale_bits: scale.to_bits(),
+            fill: color_bits(fill_color),
+            ring: color_bits(ring),
+        };
+        let half = ((radius + 2.0) * scale).ceil() as i32;
+        let sprite_size = (half * 2) as u32;
+        let steady_radius = (rect.width - config.style.icon_size.max(16) as f32).abs() < 0.05
+            || (rect.width
+                - (config.style.icon_size_focused as f32)
+                    .max(config.style.icon_size.max(16) as f32))
+            .abs()
+                < 0.05;
+        if !steady_radius && !self.floating_backings.contains_key(&key) {
+            let mut color = fill_color;
+            color.set_alpha(color.alpha() * alpha);
+            fill_circle(pixmap, cx, cy, radius, color, scale);
+            let mut faded_ring = ring;
+            faded_ring.set_alpha(faded_ring.alpha() * alpha);
+            stroke_dashed_circle(pixmap, cx, cy, radius, faded_ring, 1.25, scale);
+            return;
+        }
+        if !self.floating_backings.contains_key(&key) {
+            if self.floating_backings.len() >= FLOATING_BACKING_CACHE_LIMIT {
+                self.floating_backings.clear();
+            }
+            if let Some(mut sprite) = Pixmap::new(sprite_size, sprite_size) {
+                let center = half as f32 / scale;
+                fill_circle(&mut sprite, center, center, radius, fill_color, scale);
+                stroke_dashed_circle(&mut sprite, center, center, radius, ring, 1.25, scale);
+                self.floating_backings.insert(key, sprite);
+            }
+        }
+        if let Some(sprite) = self.floating_backings.get(&key) {
+            let dst_x = (cx * scale).round() as i32 - half;
+            let dst_y = (cy * scale).round() as i32 - half;
+            blit_premult_icon_alpha(pixmap, dst_x, dst_y, sprite_size, sprite.pixels(), alpha);
+        }
     }
 
     /// Draw an app icon at `rect` with `visual` emphasis/opacity.
@@ -108,9 +171,17 @@ impl Renderer {
         } else {
             0.0
         };
-        let is_fallback = self.icons.get(&window.app_id).is_none();
+        let steady_size = emphasis <= 0.01 || emphasis >= 0.99;
+        let icon_size = (rect.width.min(rect.height).round() * self.render_scale).round() as u32;
+        let scaled_icon = if steady_size && icon_size > 0 {
+            self.icons.get_scaled_premult(&window.app_id, icon_size)
+        } else {
+            None
+        };
+        let has_icon =
+            scaled_icon.is_some() || (!steady_size && self.icons.get(&window.app_id).is_some());
         if rim_emphasis > 0.01 {
-            if is_fallback {
+            if !has_icon {
                 self.draw_focused_fallback_shadow(pixmap, rect, config, rim_emphasis, alpha);
             } else {
                 self.draw_focused_icon_lift(pixmap, rect, config, rim_emphasis, alpha);
@@ -120,13 +191,22 @@ impl Renderer {
         if window.urgent && !urgent_badge {
             self.draw_urgent_indicator(pixmap, rect, config);
         }
-        if let Some((width, height, pixels)) = self.icons.get(&window.app_id) {
-            let icon_size = rect.width.min(rect.height).round() * self.render_scale;
+        if let Some(pixels) = scaled_icon {
+            blit_premult_icon_alpha(
+                pixmap,
+                (rect.x * self.render_scale).round() as i32,
+                (rect.y * self.render_scale).round() as i32,
+                icon_size,
+                &pixels,
+                alpha,
+            );
+        } else if !steady_size && let Some((width, height, pixels)) = self.icons.get(&window.app_id)
+        {
             blit_icon_alpha(
                 pixmap,
                 (rect.x * self.render_scale).round() as i32,
                 (rect.y * self.render_scale).round() as i32,
-                icon_size.round() as u32,
+                icon_size,
                 IconBitmap {
                     rgba: pixels,
                     width: *width,

@@ -128,3 +128,68 @@ fn a_new_event_stream_never_publishes_workspaces_without_their_windows() {
         .collect();
     assert_eq!(windows, vec![1], "one complete first frame");
 }
+
+#[test]
+fn initial_replay_holds_empty_workspaces_across_interleaved_non_window_events() {
+    let dir = SocketTestDir::new("seed-interleaved");
+    let path = dir.join("niri.sock");
+    let listener = match UnixListener::bind(&path) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return,
+        Err(error) => panic!("failed to bind fake Niri socket: {error}"),
+    };
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let [workspaces, windows] = seed_events();
+        let interleaved = [
+            workspaces,
+            Event::OverviewOpenedOrClosed { is_open: false },
+            Event::ConfigLoaded { failed: false },
+            windows,
+        ];
+        for event in interleaved {
+            writeln!(stream, "{}", serde_json::to_string(&event).unwrap()).unwrap();
+        }
+    });
+
+    let mut state = NiriState::default();
+    state.replace_outputs(
+        serde_json::from_value(serde_json::json!({ "DP-1": {
+            "name": "DP-1", "make": "", "model": "", "serial": null,
+            "physical_size": null, "modes": [], "current_mode": null,
+            "is_custom_mode": false, "vrr_supported": false, "vrr_enabled": false,
+            "logical": {
+                "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+                "transform": "Normal"
+            }
+        }}))
+        .unwrap(),
+    );
+    let mut query = QuerySocket::for_path(dir.join("absent.sock"));
+    let (snapshot_tx, snapshot_rx) = crossbeam_channel::unbounded();
+    let (health_tx, _health_rx) = crossbeam_channel::unbounded();
+    let wake = crate::wake::WakePipe::new().unwrap();
+    pump_event_stream(
+        Socket::connect_to(&path).unwrap(),
+        &mut state,
+        &mut query,
+        &snapshot_tx,
+        &health_tx,
+        &wake.handle(),
+    );
+    server.join().unwrap();
+
+    let windows: Vec<usize> = snapshot_rx
+        .try_iter()
+        .map(|update| {
+            update.snapshot.outputs["DP-1"].workspaces[0]
+                .windows()
+                .count()
+        })
+        .collect();
+    assert_eq!(
+        windows,
+        vec![1],
+        "interleaved non-window replay events must not flush an empty-workspace frame"
+    );
+}

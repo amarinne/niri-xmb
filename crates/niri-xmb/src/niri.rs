@@ -467,7 +467,12 @@ fn pump_event_stream(
                 break;
             }
         };
-        replaying &= matches!(event, Event::WorkspacesChanged { .. });
+        if matches!(
+            event,
+            Event::WindowsChanged { .. } | Event::WindowOpenedOrChanged { .. }
+        ) {
+            replaying = false;
+        }
         let refresh = apply_event(state, event, query) || held_back;
         held_back = refresh && replaying;
         if refresh

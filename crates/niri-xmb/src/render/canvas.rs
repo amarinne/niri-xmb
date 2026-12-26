@@ -406,16 +406,6 @@ impl Renderer {
         );
     }
 
-    fn stacked_window_label(&mut self, window: &WindowModel) -> String {
-        if window.title.trim().is_empty() {
-            self.icons
-                .app_label(&window.app_id)
-                .unwrap_or_else(|| window.app_id.clone())
-        } else {
-            window.title.clone()
-        }
-    }
-
     fn workspace_column_layout(
         &mut self,
         workspace: &WorkspaceModel,
@@ -435,8 +425,15 @@ impl Renderer {
             if show_titles && windows.len() > 1 {
                 let mut max_title_w = 0.0_f32;
                 for window in windows.values() {
-                    let label = self.stacked_window_label(window);
-                    let width = self.text_mut().measure(&label, title_size);
+                    let text = self.text.get_or_insert_with(crate::text::TextRenderer::new);
+                    let label = if window.title.trim().is_empty() {
+                        self.icons
+                            .app_label_str(&window.app_id)
+                            .unwrap_or(&window.app_id)
+                    } else {
+                        window.title.as_str()
+                    };
+                    let width = text.measure(label, title_size);
                     max_title_w = max_title_w.max(width);
                 }
                 let slot_w = max_title_w.ceil().clamp(0.0, STACKED_TITLE_CAP);
@@ -709,7 +706,6 @@ impl Renderer {
                 // Vertical stacks always place every visible window's title on
                 // the right inside the column's reserved horizontal title slot,
                 // clamped strictly before any neighbor icon and the canvas edge.
-                let label = self.stacked_window_label(entry.window);
                 let right_x = entry.center_x + ctx.metrics.focused * 0.5 + STACKED_TITLE_GAP;
                 let right_y = entry.center_y - size * 0.42;
                 if overlaps_insert_zone(ctx.insert_y, right_y, size, config) {
@@ -720,8 +716,15 @@ impl Renderer {
                     max_right = max_right.min(right_x + slot_w + 1.0);
                 }
                 let available_right = (max_right - right_x).max(0.0);
-                let text = self.text_mut();
-                let title = truncate_label_to_width(text, &label, available_right, size);
+                let text = self.text.get_or_insert_with(crate::text::TextRenderer::new);
+                let label = if entry.window.title.trim().is_empty() {
+                    self.icons
+                        .app_label_str(&entry.window.app_id)
+                        .unwrap_or(&entry.window.app_id)
+                } else {
+                    entry.window.title.as_str()
+                };
+                let title = truncate_label_to_width(text, label, available_right, size);
                 if !title.is_empty() {
                     let mut color = if is_selected {
                         config.style.text.get()
@@ -740,11 +743,6 @@ impl Renderer {
                     );
                 }
             } else if is_selected {
-                let label = self
-                    .icons
-                    .app_label(&entry.window.app_id)
-                    .unwrap_or_else(|| entry.window.title.clone());
-                let capped = truncate_label(&label, 18);
                 let below_pad = if entry.window.floating {
                     entry.rect.width * 0.06 + 4.0
                 } else {
@@ -758,7 +756,12 @@ impl Renderer {
                 let (span_min, span_max) =
                     clear_horizontal_span(drawn, entry.center_x, title_y, size, canvas);
                 let avail_below = (span_max - span_min).max(0.0);
-                let text = self.text_mut();
+                let text = self.text.get_or_insert_with(crate::text::TextRenderer::new);
+                let label = self
+                    .icons
+                    .app_label_str(&entry.window.app_id)
+                    .unwrap_or(&entry.window.title);
+                let capped = truncate_label(label, 18);
                 let title = truncate_label_to_width(text, &capped, avail_below, size);
                 if !title.is_empty() {
                     let width = text.measure(&title, size);

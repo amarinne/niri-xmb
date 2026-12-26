@@ -49,7 +49,13 @@ fn color_bits(color: Color) -> [u32; 4] {
     ]
 }
 
-fn copy_pixmap_opaque_dst(dst: &mut Pixmap, src: &Pixmap, dst_x0: i32, dst_y0: i32) {
+fn copy_pixmap_opaque_dst(
+    dst: &mut Pixmap,
+    src: &Pixmap,
+    dst_x0: i32,
+    dst_y0: i32,
+    clear_outside: bool,
+) {
     let dst_w = dst.width() as i32;
     let dst_h = dst.height() as i32;
     let src_w = src.width() as i32;
@@ -60,6 +66,9 @@ fn copy_pixmap_opaque_dst(dst: &mut Pixmap, src: &Pixmap, dst_x0: i32, dst_y0: i
     let x_end = (dst_x0 + src_w).min(dst_w);
     let y_end = (dst_y0 + src_h).min(dst_h);
     if x_start >= x_end || y_start >= y_end {
+        if clear_outside {
+            dst.data_mut().fill(0);
+        }
         return;
     }
 
@@ -71,13 +80,27 @@ fn copy_pixmap_opaque_dst(dst: &mut Pixmap, src: &Pixmap, dst_x0: i32, dst_y0: i
     let src_data = src.data();
     let dst_data = dst.data_mut();
 
+    if clear_outside && y_start > 0 {
+        dst_data[..y_start as usize * dst_stride].fill(0);
+    }
+    let left_pad = dst_x_off;
+    let right_start = dst_x_off + copy_cols;
     for y in y_start..y_end {
         let sy = (y - dst_y0) as usize;
         let dy = y as usize;
+        let row_base = dy * dst_stride;
+        if clear_outside && left_pad > 0 {
+            dst_data[row_base..row_base + left_pad].fill(0);
+        }
         let src_start = sy * src_stride + src_x_off;
-        let dst_start = dy * dst_stride + dst_x_off;
-        dst_data[dst_start..dst_start + copy_cols]
+        dst_data[row_base + dst_x_off..row_base + right_start]
             .copy_from_slice(&src_data[src_start..src_start + copy_cols]);
+        if clear_outside && right_start < dst_stride {
+            dst_data[row_base + right_start..row_base + dst_stride].fill(0);
+        }
+    }
+    if clear_outside && y_end < dst_h {
+        dst_data[y_end as usize * dst_stride..].fill(0);
     }
 }
 
@@ -197,6 +220,7 @@ struct PopupLayout<'a> {
 struct DrawTarget {
     offset: (f32, f32),
     dst_is_clear: bool,
+    clear_outside_chrome: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +229,14 @@ pub(super) struct PopupFrameInput<'a> {
     pub snapshot: &'a Snapshot,
     pub config: &'a Config,
     pub selection: Option<&'a SelectionVisual>,
+}
+
+/// Logical padding around the popup panel needed to cover its shadow and border.
+pub(super) fn popup_chrome_padding(config: &Config) -> f32 {
+    config.style.shadow_spread.max(0.0)
+        + config.style.shadow_offset.abs()
+        + config.style.border_width.max(0.0)
+        + 4.0
 }
 
 /// Device-pixel damage covering the popup panel, its shadow, and any open/close
@@ -217,7 +249,7 @@ pub(super) fn popup_damage_rect(
     device_width: u32,
     device_height: u32,
 ) -> Option<DamageRect> {
-    let padding = config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0;
+    let padding = popup_chrome_padding(config);
     let device_panel = Rect {
         x: panel.x * render_scale,
         y: panel.y * render_scale,
@@ -280,6 +312,7 @@ impl Renderer {
                 DrawTarget {
                     offset: (0.0, 0.0),
                     dst_is_clear: true,
+                    clear_outside_chrome: false,
                 },
                 config,
                 selection,
@@ -288,7 +321,7 @@ impl Renderer {
             return Some(layout.panel);
         }
         let panel = layout.panel;
-        let padding = config.style.shadow_spread + config.style.shadow_offset.abs() + 4.0;
+        let padding = popup_chrome_padding(config);
         let s = self.render_scale;
         let device_panel = Rect {
             x: panel.x * s,
@@ -304,10 +337,10 @@ impl Renderer {
             *layer = Pixmap::new(damage.width, damage.height);
         }
         let mut animation_layer = layer.take()?;
-        animation_layer.data_mut().fill(0);
         // Render directly into the panel-sized layer shifted by the damage
-        // origin, avoiding a throwaway full-surface draw, copy_damage, and
-        // clear_damage pass. Translate recorded hit zones back to surface space.
+        // origin, letting `blit_panel_chrome` overwrite the panel interior and
+        // zero only the thin margin strips around it instead of clearing the
+        // entire layer first.
         let origin_x = damage.x as f32 / s;
         let origin_y = damage.y as f32 / s;
         let zone_start = zones.len();
@@ -317,6 +350,7 @@ impl Renderer {
             DrawTarget {
                 offset: (-origin_x, -origin_y),
                 dst_is_clear: true,
+                clear_outside_chrome: reusable,
             },
             config,
             selection,
@@ -366,6 +400,7 @@ impl Renderer {
             DrawTarget {
                 offset: (0.0, 0.0),
                 dst_is_clear: false,
+                clear_outside_chrome: false,
             },
             config,
             selection,
@@ -548,7 +583,13 @@ impl Renderer {
             width: layout.panel.width,
             height: layout.panel.height,
         };
-        self.blit_panel_chrome(pixmap, panel, config, target.dst_is_clear);
+        self.blit_panel_chrome(
+            pixmap,
+            panel,
+            config,
+            target.dst_is_clear,
+            target.clear_outside_chrome,
+        );
         zones.push(HitZone {
             rect: panel,
             target: HitTarget::Panel,
@@ -606,6 +647,7 @@ impl Renderer {
         panel: Rect,
         config: &Config,
         dst_is_clear: bool,
+        clear_outside_chrome: bool,
     ) {
         let scale = self.render_scale;
         let spread = config.style.shadow_spread.max(0.0);
@@ -620,6 +662,9 @@ impl Renderer {
         let dst_x1 = ((panel.x + panel.width + pad_x) * scale).ceil() as i32;
         let dst_y1 = ((panel.y + panel.height + pad_bottom) * scale).ceil() as i32;
         if dst_x1 <= dst_x0 || dst_y1 <= dst_y0 {
+            if clear_outside_chrome {
+                pixmap.data_mut().fill(0);
+            }
             return;
         }
         let cache_w = (dst_x1 - dst_x0) as u32;
@@ -670,6 +715,9 @@ impl Renderer {
                 .filter(|pm| pm.width() == cache_w && pm.height() == cache_h)
                 .or_else(|| Pixmap::new(cache_w, cache_h));
             let Some(mut pm) = cached.take() else {
+                if clear_outside_chrome {
+                    pixmap.data_mut().fill(0);
+                }
                 draw_panel_chrome(pixmap, panel, config, self.panel_input_active, scale);
                 return;
             };
@@ -691,7 +739,13 @@ impl Renderer {
 
         if let Some(cached) = &self.panel_chrome {
             if dst_is_clear {
-                copy_pixmap_opaque_dst(pixmap, &cached.pixmap, dst_x0, dst_y0);
+                copy_pixmap_opaque_dst(
+                    pixmap,
+                    &cached.pixmap,
+                    dst_x0,
+                    dst_y0,
+                    clear_outside_chrome,
+                );
             } else {
                 pixmap.draw_pixmap(
                     dst_x0,
@@ -739,9 +793,9 @@ mod tests {
 
                 // First call populates cache; second call exercises cache hit.
                 let mut first = Pixmap::new(640, 400).unwrap();
-                renderer.blit_panel_chrome(&mut first, panel, &config, true);
+                renderer.blit_panel_chrome(&mut first, panel, &config, true, false);
                 let mut second = Pixmap::new(640, 400).unwrap();
-                renderer.blit_panel_chrome(&mut second, panel, &config, true);
+                renderer.blit_panel_chrome(&mut second, panel, &config, true, false);
 
                 assert_eq!(first.data(), direct.data(), "mode={mode:?} active={active}");
                 assert_eq!(
@@ -751,5 +805,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn popup_damage_covers_thick_border_when_shadow_is_zero() {
+        let mut config = Config::default();
+        config.style.shadow_spread = 0.0;
+        config.style.shadow_offset = 0.0;
+        config.style.border_width = 16.0;
+        let panel = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 200.0,
+            height: 120.0,
+        };
+
+        let mut pixmap = Pixmap::new(400, 320).unwrap();
+        let mut renderer = Renderer::new();
+        renderer.render_scale = 1.0;
+        renderer.blit_panel_chrome(&mut pixmap, panel, &config, true, false);
+
+        let damage = popup_damage_rect(panel, &config, 1.0, 1.0, 400, 320).unwrap();
+        super::super::geometry::clear_damage(&mut pixmap, damage);
+        assert!(
+            pixmap.data().iter().all(|&b| b == 0),
+            "popup_damage_rect must cover thick border_width without leaving trails"
+        );
     }
 }

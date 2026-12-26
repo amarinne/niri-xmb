@@ -1342,3 +1342,46 @@ fn bar_capsule_marks_urgency_from_a_window_or_the_workspace() {
         assert_eq!(window, workspace, "{state}");
     }
 }
+
+#[test]
+fn bar_redraws_when_drag_ghost_validity_flips_at_same_position() {
+    let snapshot = row_snapshot(&[1, 2]);
+    let config = Config {
+        bars: vec![BarConfig {
+            output: "eDP-1".into(),
+            ..BarConfig::default()
+        }],
+        ..Config::default()
+    };
+    let surface = bar_surface(1, 0, "eDP-1", 420);
+    let mut renderer = Renderer::new();
+    let mut drag = DragVisual {
+        window_id: 1,
+        app_id: "app".into(),
+        global_x: 100.0,
+        global_y: 18.0,
+        target_workspace: Some(1),
+        insert: None,
+        invalid: false,
+    };
+
+    assert!(
+        renderer
+            .render(&surface, &snapshot, &config, Some(&drag), None)
+            .is_some()
+    );
+    assert!(
+        renderer
+            .render(&surface, &snapshot, &config, Some(&drag), None)
+            .is_none(),
+        "identical drag state skips bar redraw"
+    );
+
+    drag.invalid = true;
+    assert!(
+        renderer
+            .render(&surface, &snapshot, &config, Some(&drag), None)
+            .is_some(),
+        "flipping drag.invalid at the same pointer coordinate must redraw the bar"
+    );
+}
