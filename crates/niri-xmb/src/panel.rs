@@ -79,8 +79,8 @@ pub enum PeekStage {
 /// Typed panel session state.
 ///
 /// Every variant holds only the fields meaningful in that mode, so a hidden
-/// panel cannot retain outputs, origin focus, follow candidates, or peek
-/// timers, and a manual session can never inherit a peek deadline.
+/// panel cannot retain outputs, follow candidates, or peek timers, and a manual
+/// session can never inherit a peek deadline.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PanelSession {
     #[default]
@@ -92,7 +92,6 @@ pub enum PanelSession {
     },
     Manual {
         outputs: HashSet<String>,
-        origin_focus: Option<u64>,
         follow_candidate: Option<(String, Instant)>,
     },
 }
@@ -253,7 +252,8 @@ impl PanelState {
 
     /// Open or retarget a passive/armed peek overlay on `outputs`.
     ///
-    /// Preserves armed state and live pointer ownership across monitor moves.
+    /// Preserves armed state and live pointer ownership; the caller disarms an
+    /// overlay that leaves the display the pointer is on.
     pub fn open_peek(&mut self, outputs: HashSet<String>, deadline: Option<Instant>) {
         if outputs.is_empty() {
             self.close();
@@ -358,26 +358,25 @@ impl PanelState {
 
     /// Open a manual session on `outputs`, or promote an existing overlay into
     /// manual mode. Cancels any peek countdown and follow candidate.
-    pub fn open_manual(&mut self, outputs: HashSet<String>, origin_focus: Option<u64>) {
+    pub fn open_manual(&mut self, outputs: HashSet<String>) {
         if outputs.is_empty() {
             self.close();
             return;
         }
         self.session = PanelSession::Manual {
             outputs,
-            origin_focus,
             follow_candidate: None,
         };
     }
 
     /// Promote the currently visible peek overlay into manual mode in place,
     /// keeping its visible outputs.
-    pub fn promote_in_place(&mut self, origin_focus: Option<u64>) {
+    pub fn promote_in_place(&mut self) {
         let outputs = match std::mem::take(&mut self.session) {
             PanelSession::Peek { outputs, .. } | PanelSession::Manual { outputs, .. } => outputs,
             PanelSession::Hidden => HashSet::new(),
         };
-        self.open_manual(outputs, origin_focus);
+        self.open_manual(outputs);
     }
 
     /// Replace the visible outputs of an already-open manual panel (follow-active).
@@ -391,13 +390,6 @@ impl PanelState {
             outputs.clear();
             outputs.insert(output);
             *follow_candidate = None;
-        }
-    }
-
-    pub fn origin_focus(&self) -> Option<u64> {
-        match &self.session {
-            PanelSession::Manual { origin_focus, .. } => *origin_focus,
-            _ => None,
         }
     }
 
@@ -524,7 +516,7 @@ mod tests {
     #[test]
     fn closing_the_panel_cancels_a_drag_in_progress() {
         let mut panel = PanelState::default();
-        panel.open_manual(HashSet::from(["DP-1".to_string()]), Some(3));
+        panel.open_manual(HashSet::from(["DP-1".to_string()]));
         panel.begin_press(drag_press());
         assert!(panel.is_pressed());
 
@@ -534,7 +526,6 @@ mod tests {
             panel.take_press().is_none(),
             "a cancelled drag must not survive to be dropped on release"
         );
-        assert_eq!(panel.origin_focus(), None);
     }
 
     #[test]
@@ -547,7 +538,7 @@ mod tests {
         );
         panel.arm_peek_pointer(now);
         panel.take_peek_pointer();
-        panel.promote_in_place(Some(1));
+        panel.promote_in_place();
         assert_eq!(panel.mode(), PopupMode::Manual);
         assert_eq!(panel.peek_deadline(), None);
         assert!(!panel.peek_pointer_live());
@@ -559,7 +550,6 @@ mod tests {
         assert_eq!(panel.mode(), PopupMode::Hidden);
         assert!(!panel.is_open());
         assert!(panel.outputs().is_empty());
-        assert_eq!(panel.origin_focus(), None);
         assert!(panel.follow_candidate().is_none());
         assert!(!panel.is_pressed());
         assert!(!panel.peek_pointer_live());

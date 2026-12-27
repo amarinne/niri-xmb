@@ -38,6 +38,9 @@ pub struct Renderer {
     popup_origins: HashMap<String, (f32, f32)>,
     /// Session-only manual offsets, keyed by the output hosting the popup.
     popup_offsets: HashMap<String, (f32, f32)>,
+    /// Outputs whose panel position is settled for this session, so the cursor
+    /// entering again does not move it.
+    popup_placed: std::collections::HashSet<String>,
     hovered_surface: Option<usize>,
     hovered_target: Option<HoverTarget>,
     render_surface: Option<usize>,
@@ -114,6 +117,7 @@ impl Renderer {
             hit_zones: HashMap::new(),
             popup_origins: HashMap::new(),
             popup_offsets: HashMap::new(),
+            popup_placed: std::collections::HashSet::new(),
             hovered_surface: None,
             hovered_target: None,
             render_surface: None,
@@ -256,9 +260,20 @@ impl Renderer {
         self.anim.tick(Timing::from_config(&config.animation))
     }
 
-    pub fn set_popup_cursor_origin(&mut self, output: &str, x: f64, y: f64) {
+    /// Open the panel at the cursor. Returns false once the panel has its place
+    /// for this session.
+    pub fn set_popup_cursor_origin(&mut self, output: &str, x: f64, y: f64) -> bool {
+        if !self.popup_placed.insert(output.to_string()) {
+            return false;
+        }
         self.popup_origins
             .insert(output.to_string(), (x as f32, y as f32));
+        true
+    }
+
+    /// Keep the panel where it is drawn for the rest of the session.
+    pub fn keep_popup_origin(&mut self, output: &str) {
+        self.popup_placed.insert(output.to_string());
     }
 
     /// Move a popup by a pointer delta. Offsets live only in this renderer and
@@ -271,11 +286,13 @@ impl Renderer {
         let offset = self.popup_offsets.entry(output.to_owned()).or_default();
         offset.0 += dx as f32;
         offset.1 += dy as f32;
+        self.keep_popup_origin(output);
         true
     }
 
     pub fn clear_popup_offsets(&mut self) {
         self.popup_offsets.clear();
+        self.popup_placed.clear();
     }
 
     /// Drop render state for surfaces that are no longer visible.

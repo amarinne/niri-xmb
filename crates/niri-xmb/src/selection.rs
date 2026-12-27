@@ -14,12 +14,20 @@ pub(crate) struct Selection {
     window_id: Option<u64>,
     /// Staged window identity for each workspace visited in this session.
     visited: HashMap<u64, u64>,
+    /// Whether the user has moved the selection since it last matched Niri.
+    staged: bool,
 }
 
 impl Selection {
     /// End the staging session. The next popup starts from live state again.
     pub(crate) fn clear_session(&mut self) {
         self.visited.clear();
+        self.staged = false;
+    }
+
+    /// Whether the selection holds a move the user has not confirmed yet.
+    pub(crate) fn is_staged(&self) -> bool {
+        self.staged
     }
 
     /// Move selection ownership to an output, then select its active workspace.
@@ -38,6 +46,38 @@ impl Selection {
             self.output = output.to_string();
             select_active_workspace(self, snapshot);
         }
+    }
+
+    /// Move to a window the user just focused. Nothing is left to confirm.
+    pub(crate) fn select_window(&mut self, id: u64, snapshot: &Snapshot) {
+        if let Some(window) = snapshot.window(id) {
+            self.select_target(window.workspace_id, Some(id), snapshot);
+        }
+    }
+
+    /// Move to a workspace the user just focused. Nothing is left to confirm.
+    pub(crate) fn select_workspace(&mut self, id: u64, snapshot: &Snapshot) {
+        self.select_target(id, None, snapshot);
+    }
+
+    fn select_target(&mut self, workspace_id: u64, window: Option<u64>, snapshot: &Snapshot) {
+        let Some((output, workspace)) = snapshot.outputs.values().find_map(|output| {
+            let workspace = output.workspaces.iter().find(|ws| ws.id == workspace_id)?;
+            Some((output, workspace))
+        }) else {
+            return;
+        };
+        self.clear_session();
+        self.output = output.name.clone();
+        self.workspace_id = Some(workspace_id);
+        self.window_id = window.or_else(|| {
+            workspace
+                .windows()
+                .nth(workspace.active_index())
+                .map(|window| window.id)
+        });
+        // Fills in the indexes from the identities above.
+        normalize(self, snapshot);
     }
 
     /// Record the current position so returning to this workspace restores it.
@@ -162,6 +202,7 @@ pub(crate) fn move_output(selection: &mut Selection, snapshot: &Snapshot, delta:
         .position(|output| output.as_str() == selection.output)
         .unwrap_or(0);
     selection.output = outputs[wrap_index(current, delta, outputs.len())].to_string();
+    selection.staged = true;
     select_active_workspace(selection, snapshot);
 }
 
@@ -175,6 +216,7 @@ pub(crate) fn move_within(
     let Some(output) = snapshot.outputs.get(&selection.output) else {
         return;
     };
+    selection.staged = true;
     if workspace_delta != 0 && !output.workspaces.is_empty() {
         selection.remember(snapshot);
         selection.workspace = wrap_index(

@@ -153,6 +153,26 @@ impl FocusWatcher {
     }
 }
 
+/// Whether focus moved to another workspace without a window opening or
+/// closing, which is what navigating Niri looks like in a single update.
+///
+/// Niri activates the workspace an opening window lands on before it announces
+/// the window, and by then names it as that workspace's active window. An
+/// active window missing from the window list therefore means one is opening.
+pub(crate) fn navigated_between(previous: &Snapshot, next: &Snapshot) -> bool {
+    let windows = live_window_ids(next);
+    let window_opening = next
+        .outputs
+        .values()
+        .flat_map(|output| &output.workspaces)
+        .find(|workspace| workspace.focused)
+        .and_then(|workspace| workspace.active_window)
+        .is_some_and(|id| !windows.contains(&id));
+    workspace_focus_signature(previous) != workspace_focus_signature(next)
+        && live_window_ids(previous) == windows
+        && !window_opening
+}
+
 /// Ids of every window currently mapped, across all outputs.
 pub(crate) fn live_window_ids(snapshot: &Snapshot) -> HashSet<u64> {
     snapshot

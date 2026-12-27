@@ -1,9 +1,13 @@
 local STREAM_PROTOCOL = 1
 local STREAM_SCHEMA = 1
 -- Stream frames are applied on update ticks so an event burst collapses to
--- one render. A fast tick keeps that latency below a display frame; the
--- polling fallback uses the configured interval instead.
+-- one render. A fast tick keeps that latency near a display frame while
+-- something is happening; an unchanged desktop drops to the idle tick, and the
+-- next frame or input raises it again. The polling fallback uses the
+-- configured interval instead.
 local STREAM_TICK_MS = 16
+local STREAM_IDLE_TICK_MS = 1000
+local STREAM_ACTIVE_MS = 1000
 local STREAM_START_TIMEOUT_MS = 1500
 local STREAM_SNAPSHOT_TIMEOUT_MS = 3000
 local STREAM_RETRY_MIN_MS = 2000
@@ -93,6 +97,8 @@ local state = {
     streamFrameSeq = 0,
     streamResyncAt = nil,
     tickIntervalMs = nil,
+    -- Until when a healthy stream keeps the fast tick after the last activity.
+    activeUntil = 0,
     logged = {},
     -- Coalesced wheel steps waiting to be sent, per axis.
     pendingScroll = { vertical = 0, horizontal = 0 },
@@ -105,6 +111,7 @@ local state = {
 local render
 local poll
 local applyTickInterval
+local wakeTicks
 local learnMirrorPath
 local nextIntentToken
 local beginFocusIntent
@@ -358,6 +365,7 @@ beginFocusIntent = function(kind, id)
         submittedAt = now,
         deadline = now + FOCUS_INTENT_TIMEOUT_MS,
     }
+    wakeTicks()
     return token
 end
 
@@ -610,6 +618,7 @@ local function resolveIconCandidate(candidate, size)
             size = size,
             key = key,
         })
+        wakeTicks()
     end
     return nil
 end
@@ -800,6 +809,7 @@ local function applyOptimisticDrop(sourceWindowId, workspaceId, targetWindowId, 
     -- Drop any queued pre-drop frame while retaining state.lastFrame's stream
     -- watermark so stale mirror reads cannot roll back authoritative state.
     state.pendingFrame = nil
+    wakeTicks()
     render()
     return true
 end
@@ -900,6 +910,7 @@ local function onDrop(payload, value, sceneX, sceneY)
     end
 
     local function finishDrop(dropToken, result)
+        wakeTicks()
         local pending = state.pendingDrop
         local ownsPending = pending ~= nil and pending.token == dropToken
         if state.activeDropToken ~= nil and dropToken ~= state.activeDropToken then
@@ -1387,6 +1398,7 @@ local function queueFrame(frame)
         frame.epoch = reference.epoch
     end
     state.pendingFrame = frame
+    wakeTicks()
     return true
 end
 
@@ -1615,6 +1627,8 @@ local function startStream()
         if not ok then
             logOnce("stream-callback", "niri-xmb: stream callback failed: " .. tostring(err))
         end
+        -- A lost stream must start polling now, not on the next idle tick.
+        applyTickInterval()
     end)
 
     if started then
@@ -1976,10 +1990,23 @@ local function desiredTickInterval()
         return STREAM_TICK_MS
     end
     local mode = state.streamMode
-    if mode == "healthy" or mode == "connecting" or mode == "awaiting" then
+    if mode == "connecting" or mode == "awaiting" then
         return STREAM_TICK_MS
     end
-    return pollInterval()
+    if mode ~= "healthy" then
+        return pollInterval()
+    end
+    if noctalia.nowMs() < state.activeUntil or state.iconQueueHead <= #state.iconQueue then
+        return STREAM_TICK_MS
+    end
+    -- Deadlines that only a tick can end: previews, intents, the error glyph,
+    -- and a mirror read.
+    if state.pendingDrop ~= nil or state.dropErrorUntil ~= nil or state.pendingFocus ~= nil
+        or state.pendingCycle.workspace ~= nil or state.pendingCycle.window ~= nil
+        or state.forcePollPending or state.polling then
+        return pollInterval()
+    end
+    return STREAM_IDLE_TICK_MS
 end
 
 applyTickInterval = function()
@@ -1989,6 +2016,11 @@ applyTickInterval = function()
     end
     state.tickIntervalMs = desired
     noctalia.setUpdateInterval(desired)
+end
+
+wakeTicks = function()
+    state.activeUntil = noctalia.nowMs() + STREAM_ACTIVE_MS
+    applyTickInterval()
 end
 
 local function manageStream(now)

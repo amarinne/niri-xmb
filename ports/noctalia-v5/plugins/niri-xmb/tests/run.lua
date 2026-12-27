@@ -700,6 +700,45 @@ test("stream snapshot applies on the next tick and stops polling", function()
     assertEqual(#env.async, processes, "healthy streaming does not spawn a process")
 end)
 
+-- Run update() at the interval the plugin last asked for, as the host timer does.
+local function runHostTimer(env, duration)
+    local stop = env.now + duration
+    local ticks = 0
+    while env.now + lastInterval(env) <= stop do
+        env.now = env.now + lastInterval(env)
+        update()
+        ticks = ticks + 1
+    end
+    env.now = stop
+    return ticks
+end
+
+test("a healthy stream stops ticking while nothing changes and wakes on input", function()
+    local env = newEnvironment()
+    setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))
+    loadPlugin(env)
+    update()
+    emitHello(env)
+    emitSnapshot(env, snapshot(2, 0, { activeWorkspace = 2, focusedWindow = 20 }))
+    runHostTimer(env, 3000)
+
+    local ticks = runHostTimer(env, 20000)
+    assertTrue(ticks <= 25, "idle strip ticked " .. ticks .. " times in 20 seconds")
+
+    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "after idle" }))
+    assertEqual(lastInterval(env), 16, "a frame wakes the strip before its next idle tick")
+    assertFalse(findNode(env.lastTree, "window-10").tooltip == "after idle", "the frame waits for a tick")
+    runHostTimer(env, 16)
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "after idle", "the frame shows on the first fast tick")
+
+    runHostTimer(env, 5000)
+    onScroll("vertical", 1, true)
+    assertEqual(lastInterval(env), 16, "a wheel step wakes the strip")
+    runHostTimer(env, 5000)
+    emitConnectionLost(env)
+    assertEqual(lastInterval(env), 250, "a lost stream starts polling at once")
+end)
+
 test("event bursts coalesce to the newest frame and one render", function()
     local env = newEnvironment()
     setMirror(env, snapshot(1, 0, { activeWorkspace = 1, focusedWindow = 10 }))

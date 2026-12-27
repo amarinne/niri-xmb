@@ -48,6 +48,19 @@ fn urgency_changes_advance_the_generation_once() {
     }
 }
 
+fn seed_outputs() -> std::collections::HashMap<String, niri_ipc::Output> {
+    serde_json::from_value(serde_json::json!({ "DP-1": {
+        "name": "DP-1", "make": "", "model": "", "serial": null,
+        "physical_size": null, "modes": [], "current_mode": null,
+        "is_custom_mode": false, "vrr_supported": false, "vrr_enabled": false,
+        "logical": {
+            "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
+            "transform": "Normal"
+        }
+    }}))
+    .unwrap()
+}
+
 fn seed_events() -> [Event; 2] {
     let workspace = serde_json::json!({
         "id": 1, "idx": 1, "name": null, "output": "DP-1", "is_urgent": false,
@@ -92,18 +105,7 @@ fn a_new_event_stream_never_publishes_workspaces_without_their_windows() {
     });
 
     let mut state = NiriState::default();
-    state.replace_outputs(
-        serde_json::from_value(serde_json::json!({ "DP-1": {
-            "name": "DP-1", "make": "", "model": "", "serial": null,
-            "physical_size": null, "modes": [], "current_mode": null,
-            "is_custom_mode": false, "vrr_supported": false, "vrr_enabled": false,
-            "logical": {
-                "x": 0, "y": 0, "width": 1920, "height": 1080, "scale": 1.0,
-                "transform": "Normal"
-            }
-        }}))
-        .unwrap(),
-    );
+    state.replace_outputs(seed_outputs());
     let mut query = QuerySocket::for_path(dir.join("absent.sock"));
     let (snapshot_tx, snapshot_rx) = crossbeam_channel::unbounded();
     let (health_tx, _health_rx) = crossbeam_channel::unbounded();
@@ -192,4 +194,71 @@ fn initial_replay_holds_empty_workspaces_across_interleaved_non_window_events() 
         vec![1],
         "interleaved non-window replay events must not flush an empty-workspace frame"
     );
+}
+
+/// Niri refreshes workspaces before windows, so a window opening on another
+/// workspace first shows as that workspace activating. That must not read as
+/// the user navigating there; switching to a workspace whose window is known
+/// must.
+#[test]
+fn an_opening_window_activating_its_workspace_is_not_navigation() {
+    use crate::focus::navigated_between;
+
+    let workspace = |id: u64, focused: bool, active_window: Option<u64>| -> niri_ipc::Workspace {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "idx": id, "name": null, "output": "DP-1", "is_urgent": false,
+            "is_active": focused, "is_focused": focused, "active_window_id": active_window
+        }))
+        .unwrap()
+    };
+    let dir = SocketTestDir::new("open");
+    let mut query = QuerySocket::for_path(dir.join("absent.sock"));
+    let mut state = NiriState::default();
+    state.replace_outputs(seed_outputs());
+    let mut seed = seed_events();
+    seed[0] = Event::WorkspacesChanged {
+        workspaces: vec![workspace(1, true, Some(10)), workspace(2, false, None)],
+    };
+    for event in seed {
+        apply_event(&mut state, event, &mut query);
+    }
+    let seeded = state.snapshot();
+
+    // Window 11 opens on workspace 2, first as separate events, then as the
+    // full list Niri sends when the opening also adds an empty workspace.
+    let activated = Event::WorkspaceActivated {
+        id: 2,
+        focused: true,
+    };
+    let openings = [
+        vec![
+            Event::WorkspaceActiveWindowChanged {
+                workspace_id: 2,
+                active_window_id: Some(11),
+            },
+            activated.clone(),
+        ],
+        vec![Event::WorkspacesChanged {
+            workspaces: vec![
+                workspace(1, false, Some(10)),
+                workspace(2, true, Some(11)),
+                workspace(3, false, None),
+            ],
+        }],
+    ];
+    for events in openings {
+        for event in &events {
+            let before = state.snapshot();
+            apply_event(&mut state, event.clone(), &mut query);
+            assert!(!navigated_between(&before, &state.snapshot()), "{event:?}");
+        }
+        assert!(!navigated_between(&seeded, &state.snapshot()));
+        state.replace_workspaces(vec![
+            workspace(1, true, Some(10)),
+            workspace(2, false, None),
+        ]);
+    }
+
+    apply_event(&mut state, activated, &mut query);
+    assert!(navigated_between(&seeded, &state.snapshot()));
 }

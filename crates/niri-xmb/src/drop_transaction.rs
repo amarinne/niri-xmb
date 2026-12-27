@@ -165,6 +165,13 @@ impl DropTransactionState {
         Ok(request_id)
     }
 
+    /// The panel session the pending drop was made in has ended.
+    pub(crate) fn keep_popup_on_confirm(&mut self) {
+        if let Some(pending) = &mut self.pending {
+            pending.close_popup_on_confirm = false;
+        }
+    }
+
     /// Whether a drop is still waiting for Niri to confirm it.
     pub(crate) fn is_active(&self) -> bool {
         self.pending.is_some()

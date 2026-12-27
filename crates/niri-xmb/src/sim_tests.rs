@@ -34,6 +34,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod session;
+
 struct SimRng(u64);
 
 impl SimRng {
@@ -734,7 +736,9 @@ fn daemon_core_seeded_dst() {
             }
             state.expire_peek(&mut surfaces, &mut renderer).unwrap();
             state.take_peek_pointer(&mut surfaces).unwrap();
-            state.finish_input_phase(&mut surfaces, &config).unwrap();
+            state
+                .finish_input_phase(&mut surfaces, &mut renderer, &config)
+                .unwrap();
             state
                 .close_lost_popup(&mut surfaces, &mut renderer, &config)
                 .unwrap();
@@ -2000,7 +2004,9 @@ fn a_follow_active_panel_moves_when_its_output_vanishes() {
             state.snapshot.outputs.remove("DP-1");
             focus_workspace_in_snapshot(&mut state.snapshot, "DP-2", 4);
         }
-        state.finish_input_phase(&mut surfaces, &config).unwrap();
+        state
+            .finish_input_phase(&mut surfaces, &mut renderer, &config)
+            .unwrap();
         state
             .close_lost_popup(&mut surfaces, &mut renderer, &config)
             .unwrap();

@@ -8,7 +8,7 @@
 use crate::config::{Config, GamepadMode, NavigationMode, PopupOutputs, PopupSurfaceMode};
 use crate::drag_preview::DragPreview;
 use crate::drop_transaction::{DropOutcome, DropTransactionState};
-use crate::focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher};
+use crate::focus::{FOCUS_SETTLE, FocusVerdict, FocusWatcher, navigated_between};
 use crate::gamepad::GamepadService;
 use crate::mirror;
 use crate::model::Snapshot;
@@ -118,6 +118,8 @@ pub(crate) struct DaemonCore {
     pub(crate) panel: PanelState,
     /// Since when the open panel has had no surface to show on.
     popup_lost_since: Option<Instant>,
+    /// An automatic close that waits for the pressed button to come up.
+    close_on_release: bool,
     pub(crate) bar_scrolls: HashMap<String, BarScrollState>,
     pub(crate) cycle_workspace_targets: HashMap<String, QueuedCycleTarget>,
     pub(crate) cycle_window_targets: HashMap<String, QueuedCycleTarget>,
@@ -135,6 +137,8 @@ pub(crate) struct DaemonCore {
     pub(crate) dirty: bool,
     dirty_surfaces: HashSet<usize>,
     known_surfaces: HashSet<usize>,
+    /// Popup surfaces that have shown a frame in this session.
+    shown_popups: HashSet<usize>,
     pub(crate) running: bool,
 }
 
@@ -159,6 +163,7 @@ impl DaemonCore {
             pinned_preview: None,
             panel: PanelState::default(),
             popup_lost_since: None,
+            close_on_release: false,
             bar_scrolls: HashMap::new(),
             cycle_workspace_targets: HashMap::new(),
             cycle_window_targets: HashMap::new(),
@@ -173,6 +178,7 @@ impl DaemonCore {
             dirty: true,
             dirty_surfaces: HashSet::new(),
             known_surfaces: HashSet::new(),
+            shown_popups: HashSet::new(),
             running: true,
         }
     }
@@ -192,12 +198,32 @@ impl DaemonCore {
         let was_open = self.panel.is_open();
         surfaces.hide_all_popups()?;
         self.panel.close();
+        self.close_on_release = false;
+        self.shown_popups.clear();
         if was_open {
+            // A drop still waiting for Niri belongs to the session that ends
+            // here, so its confirmation must not close the next one.
+            self.drop_transactions.keep_popup_on_confirm();
             renderer.clear_popup_offsets();
             self.selection.clear_session();
             self.suppress_peek();
         }
         Ok(())
+    }
+
+    /// Close the popup for a reason other than user input. A press in progress
+    /// finishes first: the release resolves the click or drag, then
+    /// [`Self::finish_input_phase`] closes.
+    fn close_popup_when_idle<S: SurfaceSink>(
+        &mut self,
+        surfaces: &mut S,
+        renderer: &mut Renderer,
+    ) -> Result<()> {
+        if self.panel.is_open() && self.panel.is_pressed() {
+            self.close_on_release = true;
+            return Ok(());
+        }
+        self.close_popup(surfaces, renderer)
     }
 
     /// Close a popup the user did not close, leaving a bar drag alone.
@@ -244,7 +270,7 @@ impl DaemonCore {
         surfaces: &mut S,
         renderer: &mut Renderer,
     ) -> Result<()> {
-        self.snapshot = next;
+        let previous = std::mem::replace(&mut self.snapshot, next);
         self.drop_transactions.observe_snapshot(&self.snapshot);
         self.snapshot_publish_pending = true;
         normalize_selection(&mut self.selection, &self.snapshot);
@@ -257,15 +283,21 @@ impl DaemonCore {
                 self.now,
                 self.peek_suppressed_until,
             ) {
-                self.close_popup(surfaces, renderer)?;
+                self.close_popup_when_idle(surfaces, renderer)?;
             }
             if external {
                 // Whatever the popup is showing, it now shows where Niri
                 // actually is. Peek and the interactive panel behave as one
                 // thing here: an external move re-syncs both, so the panel
                 // never sits on a stale workspace while Niri has moved on.
-                self.selection.clear_session();
-                reset_selection(&mut self.selection, &self.snapshot);
+                // A pick queued for Enter is the exception: only a workspace
+                // switch replaces it, not a window that opened or closed.
+                let queued_pick = self.panel.mode() == PopupMode::Manual
+                    && config.behavior.navigation == NavigationMode::Deferred
+                    && self.selection.is_staged();
+                if !queued_pick || navigated_between(&previous, &self.snapshot) {
+                    reset_selection(&mut self.selection, &self.snapshot);
+                }
                 self.cycle_workspace_targets.clear();
                 self.cycle_window_targets.clear();
             }
@@ -356,7 +388,7 @@ impl DaemonCore {
                 && finished.close_popup_on_confirm
                 && self.panel.is_open()
             {
-                self.close_popup(surfaces, renderer)?;
+                self.close_popup_when_idle(surfaces, renderer)?;
                 self.dirty = true;
             }
         }
@@ -405,6 +437,14 @@ impl DaemonCore {
         {
             return Ok(());
         }
+        // The user is moving the overlay by its border. Leave it in the hand.
+        if self
+            .panel
+            .press()
+            .is_some_and(|press| matches!(press.target, PressTarget::PopupMove { .. }))
+        {
+            return Ok(());
+        }
         // Showing a surface costs a blocking Wayland roundtrip, so while
         // already peeking only re-show when focus actually moved to a
         // different monitor.
@@ -413,13 +453,19 @@ impl DaemonCore {
             && targets
                 .iter()
                 .all(|output| self.panel.outputs().contains(output));
-        let armed = self.panel.mode() == PopupMode::PeekArmed;
-        let deadline = if armed {
-            // The pointer owns the countdown while it rests on the panel.
-            None
-        } else {
-            Some(self.now + Duration::from_millis(config.peek.duration_ms.max(1)))
-        };
+        let countdown = self.now + Duration::from_millis(config.peek.duration_ms.max(1));
+        // The pointer rests on a surface that is about to go away. It holds
+        // nothing on the next display, and no leave will arrive to say so.
+        if self
+            .panel
+            .outputs()
+            .iter()
+            .any(|output| !targets.contains(output))
+        {
+            self.panel.disarm_peek(countdown);
+        }
+        // The pointer owns the countdown while it rests on the panel.
+        let deadline = (self.panel.mode() != PopupMode::PeekArmed).then_some(countdown);
         if self.panel.mode() == PopupMode::Hidden || !same_outputs {
             // An overlay that already claimed the panel rectangle keeps it
             // across the move. Re-showing it as passive would silently drop
@@ -522,12 +568,12 @@ impl DaemonCore {
         renderer: &mut Renderer,
         config: &Config,
     ) -> Result<()> {
-        let origin_focus = if self.panel.mode() == PopupMode::Manual {
-            self.panel.origin_focus()
-        } else {
+        let was_manual = self.panel.mode() == PopupMode::Manual;
+        // A peek the user dragged stays where they put it when promoted.
+        if !self.panel.is_open() {
             renderer.clear_popup_offsets();
-            self.snapshot.focused_window
-        };
+        }
+        self.close_on_release = false;
         let visible = show_popup(
             surfaces,
             &self.snapshot,
@@ -535,9 +581,17 @@ impl DaemonCore {
             PopupInput::FULL,
             PopupMode::Manual,
         )?;
+        // Showing an open panel again keeps a pick queued for Enter. Otherwise
+        // the selection starts from where Niri is.
+        let keep_pick = was_manual
+            && *self.panel.outputs() == visible
+            && config.behavior.navigation == NavigationMode::Deferred
+            && self.selection.is_staged();
         // Taking control cancels the peek countdown.
-        self.panel.open_manual(visible, origin_focus);
-        reset_selection(&mut self.selection, &self.snapshot);
+        self.panel.open_manual(visible);
+        if !keep_pick {
+            reset_selection(&mut self.selection, &self.snapshot);
+        }
         Ok(())
     }
 
@@ -597,12 +651,18 @@ impl DaemonCore {
         Ok(true)
     }
 
-    /// Release gamepad pointer state and follow focus, once input is drained.
+    /// Run a close that waited for a release, release gamepad pointer state, and
+    /// follow focus, once input is drained.
     pub(crate) fn finish_input_phase<S: SurfaceSink>(
         &mut self,
         surfaces: &mut S,
+        renderer: &mut Renderer,
         config: &Config,
     ) -> Result<()> {
+        if self.close_on_release && !self.panel.is_pressed() {
+            self.close_popup(surfaces, renderer)?;
+            self.dirty = true;
+        }
         if self.panel.mode() == PopupMode::Manual {
             self.release_pointer_buttons(surfaces);
             let dirty = self.follow_popup(surfaces, config)?;
@@ -697,6 +757,15 @@ impl DaemonCore {
         let live_ids: HashSet<usize> = surface_infos.iter().map(|surface| surface.id).collect();
         self.dirty_surfaces.retain(|id| live_ids.contains(id));
         self.known_surfaces.retain(|id| live_ids.contains(id));
+        self.shown_popups.retain(|id| live_ids.contains(id));
+        // Niri reports a pointer resting on a new surface before it sends the
+        // surface's first frame callback. Once that is back, any enter is the
+        // pointer arriving later, and a panel on screen must not move to it.
+        for surface in &surface_infos {
+            if surface.frame_ready && self.shown_popups.contains(&surface.id) {
+                renderer.keep_popup_origin(&surface.output);
+            }
+        }
         if self.dirty {
             self.dirty_surfaces.extend(live_ids.iter().copied());
             self.dirty = false;
@@ -732,6 +801,9 @@ impl DaemonCore {
                     selection_visual.as_ref(),
                 ) {
                     presented = surfaces.present(surface.id, frame.pixels, frame.damage)?;
+                    if presented && surface.kind == SurfaceKind::Popup {
+                        self.shown_popups.insert(surface.id);
+                    }
                 }
                 if surface.kind == SurfaceKind::Popup
                     && panel_input_rect_wanted
@@ -1125,8 +1197,7 @@ mod tests {
         };
 
         let mut core = DaemonCore::new(snapshot(), now);
-        core.panel
-            .open_manual(HashSet::from(["DP-1".to_string()]), Some(1));
+        core.panel.open_manual(HashSet::from(["DP-1".to_string()]));
         let mut renderer = Renderer::new();
         let mut sink = DualSurfaceSink {
             surfaces: vec![popup_surface.clone()],

@@ -51,6 +51,7 @@ keybind-only. All pointer events pass to the surface below.
 - An armed overlay must not expire while the pointer rests on it.
 - An armed overlay must use `style.accent` after it claims pointer input.
 - Pointer exit must hide the overlay after `peek.pointer_leave_delay_ms`.
+- An armed overlay that follows focus to another output must return to its countdown.
 - A click on peek must promote it and perform the selected action once.
 - Promotion must reuse the mapped surface without a second open animation.
 - Peek must never capture the full output.
@@ -66,6 +67,9 @@ The daemon must add a popup surface when an output connects after startup.
 An absent output must not create visible empty content.
 `popup.surface_mode = "fixed"` must keep the panel on its initial output.
 `popup.surface_mode = "follow_active"` must follow focus after `follow_delay_ms`.
+`popup.position = "cursor"` must place the panel at the cursor when it opens on
+the output the cursor is on. The pointer arriving later must not move a panel
+that is on screen, including a promoted peek.
 
 Workspaces must run from top to bottom in each output map.
 Windows must follow Niri column order from left to right.
@@ -86,7 +90,9 @@ drag motion.
 
 An outside press does not close while a press begun inside the panel is active.
 The release resolves the click or drag first; a completed drag follows the
-drop closure setting.
+drop closure setting. Closing on an external focus change or a confirmed drop
+waits for the same release, and a confirmed drop closes only the session it was
+made in.
 
 ## Popup lifetime
 
@@ -100,6 +106,7 @@ Behavior settings must independently control closure after these actions:
 - Run the toggle command.
 
 An action that keeps the popup open must preserve valid navigation state.
+A click that focuses a window or workspace must move the selection to it.
 An action that closes the popup must release all input focus and capture surfaces.
 
 ## Keyboard navigation
@@ -108,6 +115,9 @@ In `navigation = "deferred"` mode, arrow keys must change only popup selection.
 Enter must apply the selected window or workspace action.
 Selection must remember its position on each visited workspace during one session.
 Closing the popup must clear staged selection.
+A window that opens or closes, or focus moving within a workspace, must not
+replace a staged selection. A switch to another workspace must, unless an
+opening window caused it.
 
 In `navigation = "live"` mode, each navigation step may move Niri focus.
 XMB-generated focus changes must not count as external changes.
@@ -124,7 +134,8 @@ ungrabbed so games receive normal input. The mode toggle
 (`gamepad.mode.toggle`, default `BTN_MODE`+`BTN_START`) switches to **navi**
 mode, which grabs the device and activates desktop navigation. The completing
 toggle press is consumed. With `reset_on_disconnect`, the requested mode resets
-to game only after no readers or candidate devices remain.
+to game only after no readers or candidate devices remain for ten seconds, so a
+radio dropout, a power cycle, or a cable swap keeps the mode.
 
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,

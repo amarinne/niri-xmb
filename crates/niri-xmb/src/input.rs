@@ -66,7 +66,8 @@ impl DaemonCore {
                         let capture =
                             popup_capture_outside(config, PopupMode::Manual, PopupInput::FULL);
                         surfaces.set_popup_input(PopupInput::FULL, capture)?;
-                        self.panel.promote_in_place(self.snapshot.focused_window);
+                        self.panel.promote_in_place();
+                        renderer.keep_popup_origin(&event.output);
                         reset_selection(&mut self.selection, &self.snapshot);
                         self.dirty = true;
                     }
@@ -99,15 +100,7 @@ impl DaemonCore {
                 return Ok(());
             }
         }
-        let popup_origin_focus = self.panel.origin_focus();
-        let dirty = self.handle_panel_event(
-            event,
-            surfaces,
-            renderer,
-            config,
-            niri_tx,
-            popup_origin_focus,
-        )?;
+        let dirty = self.handle_panel_event(event, surfaces, renderer, config, niri_tx)?;
         self.dirty |= dirty;
         Ok(())
     }
@@ -149,13 +142,17 @@ impl DaemonCore {
         renderer: &mut Renderer,
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
-        popup_origin_focus: Option<u64>,
     ) -> Result<bool> {
+        // An enter before the first frame callback of a surface that covers its
+        // display tells where the cursor was when the panel opened; `draw`
+        // settles the panel after that. With panel-only input an enter is the
+        // pointer reaching the panel, which must then stay put.
         if matches!(event.kind, SurfaceKind::Popup)
             && config.popup.position == PopupPosition::Cursor
             && matches!(event.event, UiEventKind::Enter)
+            && popup_capture_outside(config, self.panel.mode(), PopupInput::FULL)
+            && renderer.set_popup_cursor_origin(&event.output, event.x, event.y)
         {
-            renderer.set_popup_cursor_origin(&event.output, event.x, event.y);
             return Ok(true);
         }
 
@@ -182,6 +179,8 @@ impl DaemonCore {
                                 NiriCommand::FocusWorkspace(workspace_id),
                             );
                             if submitted {
+                                self.selection
+                                    .select_workspace(workspace_id, &self.snapshot);
                                 self.suppress_peek();
                             }
                             if submitted
@@ -340,7 +339,6 @@ impl DaemonCore {
                         if let Some((_surface, target, local_x, local_y)) = renderer
                             .hit_test_global(&surface_infos, released.current_x, released.current_y)
                         {
-                            let is_open = self.panel.is_open();
                             let (drop_target, allow_column_join) = match &preview {
                                 Some(preview) => {
                                     (preview.target.clone(), preview.allow_column_join)
@@ -353,7 +351,8 @@ impl DaemonCore {
                                     config,
                                 ),
                             };
-                            let close_popup_on_confirm = config.behavior.close_on_drop && is_open;
+                            let close_popup_on_confirm =
+                                config.behavior.close_on_drop && self.panel.is_open();
                             let dropped = self.dispatch_drop(
                                 config,
                                 niri_tx,
@@ -361,11 +360,9 @@ impl DaemonCore {
                                     source_window_id: window_id,
                                     target: drop_target,
                                     allow_column_join,
-                                    preserved_focus: if !is_open {
-                                        None
-                                    } else {
-                                        popup_origin_focus
-                                    },
+                                    // The planner restores the focus Niri has
+                                    // now, wherever the panel moved it to.
+                                    preserved_focus: None,
                                     restore_cursor: if config.behavior.snap_cursor_after_drop {
                                         None
                                     } else {
@@ -390,6 +387,7 @@ impl DaemonCore {
                         let submitted =
                             submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id));
                         if submitted {
+                            self.selection.select_window(window_id, &self.snapshot);
                             self.suppress_peek();
                         }
                         if submitted
@@ -1076,7 +1074,7 @@ mod tests {
         state.publish_studio_verb(PopupVerb::Confirm, 99, false, true);
         state
             .panel
-            .open_manual(HashSet::from(["eDP-1".to_string()]), Some(42));
+            .open_manual(HashSet::from(["eDP-1".to_string()]));
         state.publish_studio_verb(PopupVerb::Confirm, 42, true, true);
         state.panel.close();
         state.snapshot.focused_window = None;
