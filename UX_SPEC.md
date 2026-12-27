@@ -113,8 +113,9 @@ In `navigation = "deferred"` mode, arrow keys must change only popup selection.
 Enter must apply the selected window or workspace action.
 Selection must remember its position on each visited workspace during one session.
 Closing the popup must clear staged selection.
-A window that opens, closes, or takes focus must not replace a staged selection.
-Navigating Niri to another workspace must.
+A window that opens or closes, or focus moving within a workspace, must not
+replace a staged selection. A switch to another workspace must, unless an
+opening window caused it.
 
 In `navigation = "live"` mode, each navigation step may move Niri focus.
 XMB-generated focus changes must not count as external changes.

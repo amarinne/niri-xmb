@@ -725,10 +725,11 @@ test("a healthy stream stops ticking while nothing changes and wakes on input", 
     local ticks = runHostTimer(env, 20000)
     assertTrue(ticks <= 25, "idle strip ticked " .. ticks .. " times in 20 seconds")
 
-    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30 }))
+    emitSnapshot(env, snapshot(3, 0, { activeWorkspace = 3, focusedWindow = 30, title = "after idle" }))
     assertEqual(lastInterval(env), 16, "a frame wakes the strip before its next idle tick")
+    assertFalse(findNode(env.lastTree, "window-10").tooltip == "after idle", "the frame waits for a tick")
     runHostTimer(env, 16)
-    assertTrue(containsKey(env.lastTree, "workspace-auto-3"), "the frame shows on the first fast tick")
+    assertEqual(findNode(env.lastTree, "window-10").tooltip, "after idle", "the frame shows on the first fast tick")
 
     runHostTimer(env, 5000)
     onScroll("vertical", 1, true)

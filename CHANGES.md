@@ -7,7 +7,7 @@
 - Fix a peek overlay staying on screen when it moved to another display while the pointer was resting on it.
 - Fix a panel with `popup.position = "cursor"` jumping when the pointer came back to it, and moving out of reach when `behavior.close_on_outside_click` is `false`.
 - Fix a dragged peek overlay jumping back when the hotkey turns it into the full panel.
-- Fix a window that opens or takes focus replacing the selection you queued in `deferred` navigation, and a repeated `niri-xmb show` doing the same.
+- Fix a window that opens or closes replacing the selection you queued in `deferred` navigation, and a repeated `niri-xmb show` doing the same.
 - Fix `close_on_external_focus_change` and `close_on_drop` cancelling a drag in progress, and `close_on_drop` closing a panel that was reopened before the drop finished.
 - Reduce idle wakeups of the Noctalia v5 bar strip from about 62 per second to one.
 - Fix stale pixels appearing outside the popup after a display resize or scale change when Wayland SHM buffers reuse freed pool slots.

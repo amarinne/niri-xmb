@@ -2338,6 +2338,90 @@ fn a_window_taking_focus_keeps_the_queued_selection() {
     assert_eq!(picked(&state), Some(3));
 }
 
+/// Niri activates the workspace an opening window lands on before it announces
+/// the window. The workspace then names an active window nobody has seen yet.
+#[test]
+fn a_window_opening_on_another_workspace_keeps_the_queued_selection() {
+    use crate::config::NavigationMode;
+    use crate::selection::selected_workspace;
+
+    let mut config = small_panel_config();
+    config.behavior.navigation = NavigationMode::Deferred;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (100.0, 100.0),
+        UiEventKind::Key { keysym: 0xff54 },
+    );
+    let picked = |state: &DaemonCore| selected_workspace(&state.selection, &state.snapshot);
+    assert_eq!(picked(&state), Some(2));
+
+    focus_workspace_in_snapshot(&mut snapshot, "DP-1", 3);
+    snapshot.focused_window = None;
+    snapshot.outputs.get_mut("DP-1").unwrap().workspaces[2].active_window = Some(909);
+    state
+        .sync_snapshot(snapshot.clone(), &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    assert_eq!(picked(&state), Some(2), "the activation moved it");
+
+    snapshot.generation += 1;
+    snapshot.focused_window = Some(909);
+    snapshot.outputs.get_mut("DP-1").unwrap().workspaces[2]
+        .columns
+        .entry(1)
+        .or_default()
+        .insert(1, sim_window(909, 3, Some(1), false));
+    state
+        .sync_snapshot(snapshot.clone(), &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    assert_eq!(picked(&state), Some(2), "the window itself moved it");
+
+    focus_workspace_in_snapshot(&mut snapshot, "DP-1", 1);
+    state
+        .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    assert_eq!(picked(&state), Some(1), "navigation still brings it along");
+}
+
+/// In live mode nothing is queued, so showing an open panel again starts from
+/// where Niri is, such as after a workspace click in the panel.
+#[test]
+fn a_repeated_show_follows_niri_in_live_navigation() {
+    use crate::selection::selected_workspace;
+
+    let config = small_panel_config();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.suppress_peek();
+    focus_workspace_in_snapshot(&mut snapshot, "DP-1", 2);
+    state
+        .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert_eq!(
+        selected_workspace(&state.selection, &state.snapshot),
+        Some(2)
+    );
+}
+
 /// Automatic closing waits for the button to come up, as an outside press does.
 #[test]
 fn an_external_focus_change_does_not_cancel_a_drag_in_the_panel() {

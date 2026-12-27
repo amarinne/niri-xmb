@@ -286,8 +286,8 @@ impl DaemonCore {
                 // actually is. Peek and the interactive panel behave as one
                 // thing here: an external move re-syncs both, so the panel
                 // never sits on a stale workspace while Niri has moved on.
-                // A pick queued for Enter is the exception: only navigation
-                // replaces it, not a window that opened, closed, or took focus.
+                // A pick queued for Enter is the exception: only a workspace
+                // switch replaces it, not a window that opened or closed.
                 let queued_pick = self.panel.mode() == PopupMode::Manual
                     && config.behavior.navigation == NavigationMode::Deferred
                     && self.selection.is_staged();
@@ -577,11 +577,15 @@ impl DaemonCore {
             PopupInput::FULL,
             PopupMode::Manual,
         )?;
-        // Showing an open panel again changes nothing the user has picked.
-        let same_session = was_manual && *self.panel.outputs() == visible;
+        // Showing an open panel again keeps a pick queued for Enter. Otherwise
+        // the selection starts from where Niri is.
+        let keep_pick = was_manual
+            && *self.panel.outputs() == visible
+            && config.behavior.navigation == NavigationMode::Deferred
+            && self.selection.is_staged();
         // Taking control cancels the peek countdown.
         self.panel.open_manual(visible);
-        if !same_session {
+        if !keep_pick {
             reset_selection(&mut self.selection, &self.snapshot);
         }
         Ok(())
