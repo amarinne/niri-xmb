@@ -33,6 +33,10 @@ use std::time::{Duration, Instant};
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const HOTPLUG_INOTIFY_FALLBACK: Duration = Duration::from_secs(60);
 const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
+/// How long every controller must stay gone before `reset_on_disconnect` ends
+/// Navi mode. A radio dropout, a power cycle, a cable swap, and FlyDigi
+/// configuration access all remove the pad for a few seconds and bring it back.
+const DISCONNECT_RESET_GRACE: Duration = Duration::from_secs(10);
 const MAX_DISCOVERY_ERRORS: usize = 8;
 
 /// Non-blocking Linux `inotify` watcher for `/dev/input` hotplug events.
@@ -169,6 +173,8 @@ pub(super) struct SupervisorState {
     failures: HashSet<NodeId>,
     skipped: HashSet<NodeId>,
     had_active: bool,
+    /// Since when no controller has been connected, after one was.
+    disconnected_since: Option<Instant>,
 }
 
 impl Default for SupervisorState {
@@ -213,6 +219,7 @@ impl SupervisorState {
             failures: HashSet::new(),
             skipped: HashSet::new(),
             had_active: false,
+            disconnected_since: None,
         }
     }
 
@@ -353,27 +360,35 @@ impl SupervisorState {
         }
     }
 
-    /// Whether the supervisor should reset Navi mode back to Game after the
-    /// last active controller disconnected and no desired controllers remain.
+    /// Whether the supervisor should reset Navi mode back to Game: the last
+    /// active controller disconnected, and none came back within
+    /// [`DISCONNECT_RESET_GRACE`].
     pub(super) fn should_reset_mode(
         &mut self,
         active_is_empty: bool,
         desired_is_empty: bool,
         reset_on_disconnect: bool,
+        now: Instant,
     ) -> bool {
-        if self.had_active && active_is_empty && desired_is_empty && reset_on_disconnect {
-            self.had_active = false;
-            true
-        } else {
-            false
+        if !(self.had_active && active_is_empty && desired_is_empty && reset_on_disconnect) {
+            self.disconnected_since = None;
+            return false;
         }
+        let since = *self.disconnected_since.get_or_insert(now);
+        if now.saturating_duration_since(since) < DISCONNECT_RESET_GRACE {
+            return false;
+        }
+        self.disconnected_since = None;
+        self.had_active = false;
+        true
     }
 
     /// How long the supervisor should sleep before its next scan.
     ///
     /// With Linux `inotify` watching `/dev/input`, an idle supervisor sleeps up
     /// to 60s instead of polling at 10 Hz unless a newly seen device still
-    /// needs a debounce confirmation scan or a failed open is in retry backoff.
+    /// needs a debounce confirmation scan, a failed open is in retry backoff, or
+    /// a disconnected pad still has time to come back.
     pub(super) fn next_wait(
         &self,
         has_inotify: bool,
@@ -391,6 +406,11 @@ impl SupervisorState {
         let retry_wait = self
             .retry_at
             .values()
+            .copied()
+            .chain(
+                self.disconnected_since
+                    .map(|since| since + DISCONNECT_RESET_GRACE),
+            )
             .map(|until| until.saturating_duration_since(now))
             .min();
         let base = if has_inotify {
@@ -735,6 +755,7 @@ fn supervisor_loop(
             active.is_empty(),
             plan.desired_empty,
             navi.reset_on_disconnect,
+            Instant::now(),
         );
 
         let mut notify_live = false;
@@ -1045,7 +1066,7 @@ mod tests {
         let plan = sup.reconcile(DiscoverySnapshot::default(), "automatic", &active, &[], t1);
         assert_eq!(plan.stop_nodes, vec![pad0.node.clone()]);
         active.clear();
-        assert!(sup.should_reset_mode(true, plan.desired_empty, true));
+        assert!(!sup.should_reset_mode(true, plan.desired_empty, true, t1));
 
         // A transient 1-scan appearance of pad1 after an empty scan MUST debounce
         // instead of bypassing debounce as if it were the initial startup scan.
@@ -1081,6 +1102,49 @@ mod tests {
         assert_eq!(plan.start_candidates[0].node, pad1.node);
     }
 
+    /// A pad that drops out and returns keeps the mode the user chose; one that
+    /// stays away still resets it, and the supervisor wakes itself to do so.
+    #[test]
+    fn a_brief_disconnect_keeps_the_requested_mode() {
+        let start = Instant::now();
+        let pad = sim_candidate(0);
+        let scan = |present: bool| DiscoverySnapshot {
+            candidates: present.then(|| pad.clone()).into_iter().collect(),
+            ..Default::default()
+        };
+        let connected = HashSet::from([pad.node.clone()]);
+        let none = HashSet::new();
+        let mut sup = SupervisorState::new();
+        sup.reconcile(scan(true), "automatic", &none, &[], start);
+        sup.record_start_result(&pad.node, &pad.display_path, StartOutcome::Started, start);
+        assert!(!sup.should_reset_mode(false, false, true, start));
+
+        // Gone for three seconds, then back.
+        let lost = start + Duration::from_secs(60);
+        let plan = sup.reconcile(scan(false), "automatic", &connected, &[], lost);
+        assert!(!sup.should_reset_mode(true, plan.desired_empty, true, lost));
+        let back = lost + Duration::from_secs(3);
+        for now in [back, back + HOTPLUG_POLL_INTERVAL] {
+            let plan = sup.reconcile(scan(true), "automatic", &none, &[], now);
+            assert!(!sup.should_reset_mode(true, plan.desired_empty, true, now));
+        }
+        sup.record_start_result(&pad.node, &pad.display_path, StartOutcome::Started, back);
+        assert!(!sup.should_reset_mode(false, false, true, back + HOTPLUG_POLL_INTERVAL));
+
+        // Gone for good. Nothing else wakes an idle supervisor in time.
+        let lost = start + Duration::from_secs(120);
+        let plan = sup.reconcile(scan(false), "automatic", &connected, &[], lost);
+        assert!(!sup.should_reset_mode(true, plan.desired_empty, true, lost));
+        let wait = sup.next_wait(true, &none, lost);
+        assert_eq!(wait, DISCONNECT_RESET_GRACE);
+        let plan = sup.reconcile(scan(false), "automatic", &none, &[], lost + wait);
+        assert!(sup.should_reset_mode(true, plan.desired_empty, true, lost + wait));
+        assert_eq!(
+            sup.next_wait(true, &none, lost + wait),
+            HOTPLUG_INOTIFY_FALLBACK
+        );
+    }
+
     #[test]
     fn supervisor_hotplug_and_output_ledger_seeded_dst() {
         let seeds: u64 = std::env::var("NIRI_XMB_SIM_SEEDS")
@@ -1102,6 +1166,7 @@ mod tests {
             let reset_on_disconnect = rng.chance(2, 3);
             let mut had_ever_started = false;
             let mut reset_fired_for_episode = false;
+            let mut gone_since: Option<Instant> = None;
 
             // OutputLedger + shadow OS held state (keyboard?, code).
             let mut ledger = OutputLedger::default();
@@ -1374,17 +1439,24 @@ mod tests {
                     "live map diverged from active readers: seed={seed} cycle={cycle}"
                 );
 
-                // Invariant: reset_on_disconnect fires once when all active + desired vanish.
+                // Invariant: reset_on_disconnect fires once after all active +
+                // desired stay gone for the grace.
                 let reset = sup.should_reset_mode(
                     active.is_empty(),
                     plan.desired_empty,
                     reset_on_disconnect,
+                    now,
                 );
-                let expected_reset = reset_on_disconnect
+                let gone = reset_on_disconnect
                     && had_ever_started
                     && !reset_fired_for_episode
                     && active.is_empty()
                     && desired_shadow.is_empty();
+                let gone_for = gone.then(|| now.duration_since(*gone_since.get_or_insert(now)));
+                if !gone {
+                    gone_since = None;
+                }
+                let expected_reset = gone_for.is_some_and(|gone| gone >= DISCONNECT_RESET_GRACE);
                 assert_eq!(
                     reset, expected_reset,
                     "reset_on_disconnect mismatch: seed={seed} cycle={cycle}"

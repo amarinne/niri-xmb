@@ -561,7 +561,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                 }
             }
 
-            state.finish_input_phase(&mut surfaces, &config)?;
+            state.finish_input_phase(&mut surfaces, &mut renderer, &config)?;
             state.close_lost_popup(&mut surfaces, &mut renderer, &config)?;
             state.flush_popup_publish(&subscriptions);
             let animating = state.draw(&mut surfaces, &mut renderer, &config)?;

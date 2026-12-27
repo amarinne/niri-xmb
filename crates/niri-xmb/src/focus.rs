@@ -153,6 +153,13 @@ impl FocusWatcher {
     }
 }
 
+/// Whether focus moved to another workspace without a window opening or
+/// closing, which is what navigating Niri looks like in a single update.
+pub(crate) fn navigated_between(previous: &Snapshot, next: &Snapshot) -> bool {
+    workspace_focus_signature(previous) != workspace_focus_signature(next)
+        && live_window_ids(previous) == live_window_ids(next)
+}
+
 /// Ids of every window currently mapped, across all outputs.
 pub(crate) fn live_window_ids(snapshot: &Snapshot) -> HashSet<u64> {
     snapshot

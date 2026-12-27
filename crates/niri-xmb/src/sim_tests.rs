@@ -734,7 +734,9 @@ fn daemon_core_seeded_dst() {
             }
             state.expire_peek(&mut surfaces, &mut renderer).unwrap();
             state.take_peek_pointer(&mut surfaces).unwrap();
-            state.finish_input_phase(&mut surfaces, &config).unwrap();
+            state
+                .finish_input_phase(&mut surfaces, &mut renderer, &config)
+                .unwrap();
             state
                 .close_lost_popup(&mut surfaces, &mut renderer, &config)
                 .unwrap();
@@ -2000,7 +2002,9 @@ fn a_follow_active_panel_moves_when_its_output_vanishes() {
             state.snapshot.outputs.remove("DP-1");
             focus_workspace_in_snapshot(&mut state.snapshot, "DP-2", 4);
         }
-        state.finish_input_phase(&mut surfaces, &config).unwrap();
+        state
+            .finish_input_phase(&mut surfaces, &mut renderer, &config)
+            .unwrap();
         state
             .close_lost_popup(&mut surfaces, &mut renderer, &config)
             .unwrap();
@@ -2008,4 +2012,451 @@ fn a_follow_active_panel_moves_when_its_output_vanishes() {
     }
     assert_eq!(state.panel.mode(), PopupMode::Manual);
     assert_eq!(surfaces.visible_popups, HashSet::from(["DP-2".to_string()]));
+}
+
+fn send_popup_event(
+    state: &mut DaemonCore,
+    surfaces: &mut FakeSurfaceSink,
+    renderer: &mut Renderer,
+    config: &Config,
+    niri_tx: &crossbeam_channel::Sender<NiriRequest>,
+    at: (f64, f64),
+    event: UiEventKind,
+) {
+    let popup = popup_surface(surfaces);
+    let event = UiEvent {
+        surface_id: popup.id,
+        kind: popup.kind,
+        output: popup.output.clone(),
+        x: at.0,
+        y: at.1,
+        global_x: popup.global_x + at.0,
+        global_y: popup.global_y + at.1,
+        event,
+    };
+    state
+        .handle_ui_event(event, surfaces, renderer, config, niri_tx)
+        .unwrap();
+    state.dirty = true;
+    state.draw(surfaces, renderer, config).unwrap();
+}
+
+fn popup_surface(surfaces: &FakeSurfaceSink) -> SurfaceInfo {
+    surfaces
+        .surfaces()
+        .into_iter()
+        .find(|surface| surface.kind == SurfaceKind::Popup)
+        .expect("popup is shown")
+}
+
+fn panel_origin(surfaces: &FakeSurfaceSink, renderer: &Renderer) -> (f64, f64) {
+    let popup = popup_surface(surfaces);
+    renderer
+        .panel_input_rect(popup.id, popup.width, popup.height)
+        .map(|rect| (f64::from(rect.x), f64::from(rect.y)))
+        .expect("panel is drawn")
+}
+
+fn small_panel_config() -> Config {
+    use crate::config::ConfigLength;
+
+    let mut config = Config::default();
+    config.animation.enabled = false;
+    config.popup.width = ConfigLength::Pixels(200.0);
+    config.popup.height = ConfigLength::Pixels(150.0);
+    config
+}
+
+/// `focus_after_drop = false` keeps the focus the user has now, not the one
+/// from when the panel opened. Clicking a workspace and live navigation both
+/// move focus while the panel stays open.
+#[test]
+fn a_drop_after_navigating_in_the_panel_keeps_the_current_focus() {
+    use crate::niri::NiriCommand;
+
+    let mut config = small_panel_config();
+    config.popup.outputs = PopupOutputs::Focused;
+    let now = Instant::now();
+    let (niri_tx, niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), now);
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+
+    focus_workspace_in_snapshot(&mut snapshot, "DP-1", 2);
+    snapshot.focused_window = Some(21);
+    state
+        .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    state.dirty = true;
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+
+    let origin = panel_origin(&surfaces, &renderer);
+    let mut press = sim_window_drag();
+    if let crate::panel::PressTarget::Window {
+        drag: crate::panel::WindowDrag::Dragging {
+            preview: Some(preview),
+        },
+        ..
+    } = &mut press.target
+    {
+        preview.target = DropTarget::Workspace { workspace_id: 3 };
+    }
+    press.current_x = origin.0 + 60.0;
+    press.current_y = origin.1 + 60.0;
+    let at = (press.current_x, press.current_y);
+    state.panel.begin_press(press);
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        at,
+        UiEventKind::Release {
+            button: crate::daemon_core::BTN_LEFT,
+        },
+    );
+
+    let request = niri_rx.try_recv().expect("the drop is dispatched");
+    assert!(
+        matches!(
+            request.command,
+            NiriCommand::MoveTiled {
+                window_id: 11,
+                restore_focus: Some(21),
+                ..
+            }
+        ),
+        "focus must return to window 21, got {:?}",
+        request.command
+    );
+}
+
+/// An overlay held open by the pointer loses that hold when it moves to a
+/// display the pointer is not on. It must still time out there.
+#[test]
+fn a_held_peek_that_moves_to_another_display_still_expires() {
+    let mut config = small_panel_config();
+    config.popup.outputs = PopupOutputs::Focused;
+    config.popup.surface_mode = PopupSurfaceMode::Fixed;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), Instant::now());
+
+    let mut navigate = |state: &mut DaemonCore,
+                        surfaces: &mut FakeSurfaceSink,
+                        renderer: &mut Renderer,
+                        output: &str,
+                        workspace: u64| {
+        focus_workspace_in_snapshot(&mut snapshot, output, workspace);
+        state
+            .sync_snapshot(snapshot.clone(), &config, surfaces, renderer)
+            .unwrap();
+        state.now += FOCUS_SETTLE;
+        state.raise_peek(&config, surfaces, renderer).unwrap();
+        state.expire_peek(surfaces, renderer).unwrap();
+    };
+
+    navigate(&mut state, &mut surfaces, &mut renderer, "DP-1", 2);
+    assert_eq!(state.panel.mode(), PopupMode::Peek);
+    state.now += Duration::from_millis(config.peek.click_through_delay_ms);
+    state.take_peek_pointer(&mut surfaces).unwrap();
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (100.0, 100.0),
+        UiEventKind::Motion,
+    );
+    assert_eq!(state.panel.mode(), PopupMode::PeekArmed);
+
+    navigate(&mut state, &mut surfaces, &mut renderer, "DP-2", 4);
+    navigate(&mut state, &mut surfaces, &mut renderer, "DP-2", 5);
+    assert_eq!(surfaces.visible_popups, HashSet::from(["DP-2".to_string()]));
+
+    state.now += Duration::from_millis(config.peek.duration_ms);
+    state.expire_peek(&mut surfaces, &mut renderer).unwrap();
+    assert_eq!(state.panel.mode(), PopupMode::Hidden);
+}
+
+/// The panel opens at the cursor once. Crossing back onto its surface later
+/// must not pull it away from where it is, or from where the user dragged it.
+#[test]
+fn a_cursor_panel_does_not_jump_when_the_pointer_comes_back() {
+    use crate::config::PopupPosition;
+
+    let mut config = small_panel_config();
+    config.popup.position = PopupPosition::Cursor;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    let mut send = |renderer: &mut Renderer, at: (f64, f64), event: UiEventKind| {
+        send_popup_event(
+            &mut state,
+            &mut surfaces,
+            renderer,
+            &config,
+            &niri_tx,
+            at,
+            event,
+        );
+        panel_origin(&surfaces, renderer)
+    };
+
+    // The surface covers the display, so its first enter is where the cursor
+    // was when the panel opened.
+    let opened = send(&mut renderer, (180.0, 20.0), UiEventKind::Enter);
+    let grab = (opened.0 + 60.0, opened.1 + 1.0);
+    let button = crate::daemon_core::BTN_LEFT;
+    send(&mut renderer, grab, UiEventKind::Press { button });
+    let to = (grab.0 + 60.0, grab.1 + 30.0);
+    send(&mut renderer, to, UiEventKind::Motion);
+    let dragged = send(&mut renderer, to, UiEventKind::Release { button });
+    assert!(dragged.0 > opened.0 && dragged.1 > opened.1);
+    send(&mut renderer, to, UiEventKind::Leave);
+    let back = send(&mut renderer, (400.0, 200.0), UiEventKind::Enter);
+    assert_eq!(back, dragged, "the dragged panel moved by itself");
+}
+
+/// Panel-only input makes every enter the pointer reaching for the panel.
+#[test]
+fn a_cursor_panel_does_not_run_away_from_the_pointer() {
+    use crate::config::PopupPosition;
+
+    let mut config = small_panel_config();
+    config.popup.position = PopupPosition::Cursor;
+    config.behavior.close_on_outside_click = false;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    let before = panel_origin(&surfaces, &renderer);
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (before.0 + 2.0, before.1 + 40.0),
+        UiEventKind::Enter,
+    );
+    assert_eq!(panel_origin(&surfaces, &renderer), before);
+}
+
+/// A panel moved while it was a peek stays there when the hotkey promotes it.
+#[test]
+fn promoting_a_dragged_peek_keeps_its_place() {
+    let config = small_panel_config();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    surfaces.visible_popups = HashSet::from(["DP-1".to_string()]);
+    state
+        .panel
+        .open_peek(HashSet::from(["DP-1".to_string()]), None);
+    renderer.move_popup("DP-1", 40.0, 30.0);
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    let dragged = panel_origin(&surfaces, &renderer);
+
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.dirty = true;
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    assert_eq!(state.panel.mode(), PopupMode::Manual);
+    assert_eq!(panel_origin(&surfaces, &renderer), dragged);
+}
+
+/// In deferred mode the queued pick belongs to the user until they confirm or
+/// navigate Niri themselves. A window taking focus is neither.
+#[test]
+fn a_window_taking_focus_keeps_the_queued_selection() {
+    use crate::config::NavigationMode;
+    use crate::selection::selected_workspace;
+
+    let mut config = small_panel_config();
+    config.behavior.navigation = NavigationMode::Deferred;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (100.0, 100.0),
+        UiEventKind::Key { keysym: 0xff54 },
+    );
+    let picked = |state: &DaemonCore| selected_workspace(&state.selection, &state.snapshot);
+    assert_eq!(picked(&state), Some(2));
+
+    snapshot.generation += 1;
+    snapshot.focused_window = Some(909);
+    snapshot.outputs.get_mut("DP-1").unwrap().workspaces[0]
+        .columns
+        .entry(9)
+        .or_default()
+        .insert(1, sim_window(909, 1, Some(9), false));
+    state
+        .sync_snapshot(snapshot.clone(), &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    assert_eq!(picked(&state), Some(2), "a new window moved the selection");
+
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert_eq!(picked(&state), Some(2), "a repeated show moved it");
+
+    // Navigating Niri itself still brings the panel along.
+    focus_workspace_in_snapshot(&mut snapshot, "DP-1", 3);
+    state
+        .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    assert_eq!(picked(&state), Some(3));
+}
+
+/// Automatic closing waits for the button to come up, as an outside press does.
+#[test]
+fn an_external_focus_change_does_not_cancel_a_drag_in_the_panel() {
+    let mut config = small_panel_config();
+    config.behavior.close_on_external_focus_change = true;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+    let mut snapshot = build_sim_snapshot(1);
+    let mut state = DaemonCore::new(snapshot.clone(), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    state.panel.begin_press(sim_window_drag());
+
+    snapshot.focused_window = Some(12);
+    snapshot.generation += 1;
+    state
+        .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+        .unwrap();
+    state
+        .finish_input_phase(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert!(state.panel.is_open() && state.panel.is_pressed());
+
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (5.0, 5.0),
+        UiEventKind::Release {
+            button: crate::daemon_core::BTN_LEFT,
+        },
+    );
+    state
+        .finish_input_phase(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert!(!state.panel.is_open(), "the panel closes after the release");
+}
+
+/// `close_on_drop` ends the session the drop was made in: not a later one, and
+/// not in the middle of the next drag.
+#[test]
+fn a_confirmed_drop_closes_only_its_own_idle_session() {
+    use crate::control::DropIntent;
+
+    let mut config = small_panel_config();
+    config.behavior.close_on_drop = true;
+    for reopen in [true, false] {
+        let now = Instant::now();
+        let (niri_tx, niri_rx) = unbounded();
+        let mut renderer = Renderer::new();
+        let mut surfaces = FakeSurfaceSink::new(&["DP-1", "DP-2"]);
+        let mut snapshot = build_sim_snapshot(1);
+        let mut state = DaemonCore::new(snapshot.clone(), now);
+        state.niri_health.apply(NiriHealthUpdate::EventConnected);
+        state
+            .show_manual_popup(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        let target = DropTarget::Workspace { workspace_id: 2 };
+        let plan = plan_drop(
+            &snapshot,
+            DropRequest {
+                source_window_id: 11,
+                target: target.clone(),
+                policy: crate::control::drop_policy(&config, false),
+                preserved_focus: None,
+                restore_cursor: None,
+            },
+        )
+        .unwrap();
+        assert!(state.dispatch_drop(
+            &config,
+            &niri_tx,
+            DropIntent {
+                source_window_id: 11,
+                target,
+                allow_column_join: false,
+                preserved_focus: None,
+                restore_cursor: None,
+                close_popup_on_confirm: true,
+            },
+            None,
+        ));
+        if reopen {
+            state.hide(&mut surfaces, &mut renderer).unwrap();
+            state
+                .show_manual_popup(&mut surfaces, &mut renderer, &config)
+                .unwrap();
+        } else {
+            state.panel.begin_press(sim_window_drag());
+        }
+
+        state.drop_transactions.record_action_result(
+            ActionTransactionResult {
+                request_id: niri_rx.try_recv().unwrap().request_id.unwrap(),
+                completed_steps: vec![ActionStep::MoveToWorkspace],
+                failure: None,
+                focus_restoration: RestorationStatus::NotRequested,
+                cursor_restoration: RestorationStatus::NotRequested,
+            },
+            now,
+        );
+        assert!(apply_exact_projection(&mut snapshot, &plan.projection));
+        snapshot.generation += 1;
+        state
+            .sync_snapshot(snapshot, &config, &mut surfaces, &mut renderer)
+            .unwrap();
+        state.reconcile_drops(&mut surfaces, &mut renderer).unwrap();
+        assert!(!state.drop_transactions.is_active(), "the drop confirmed");
+        assert!(state.panel.is_open(), "reopen={reopen}");
+
+        state.panel.take_press();
+        state
+            .finish_input_phase(&mut surfaces, &mut renderer, &config)
+            .unwrap();
+        assert_eq!(state.panel.is_open(), reopen);
+    }
 }

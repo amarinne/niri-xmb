@@ -14,12 +14,20 @@ pub(crate) struct Selection {
     window_id: Option<u64>,
     /// Staged window identity for each workspace visited in this session.
     visited: HashMap<u64, u64>,
+    /// Whether the user has moved the selection since it last matched Niri.
+    staged: bool,
 }
 
 impl Selection {
     /// End the staging session. The next popup starts from live state again.
     pub(crate) fn clear_session(&mut self) {
         self.visited.clear();
+        self.staged = false;
+    }
+
+    /// Whether the selection holds a move the user has not confirmed yet.
+    pub(crate) fn is_staged(&self) -> bool {
+        self.staged
     }
 
     /// Move selection ownership to an output, then select its active workspace.
@@ -162,6 +170,7 @@ pub(crate) fn move_output(selection: &mut Selection, snapshot: &Snapshot, delta:
         .position(|output| output.as_str() == selection.output)
         .unwrap_or(0);
     selection.output = outputs[wrap_index(current, delta, outputs.len())].to_string();
+    selection.staged = true;
     select_active_workspace(selection, snapshot);
 }
 
@@ -175,6 +184,7 @@ pub(crate) fn move_within(
     let Some(output) = snapshot.outputs.get(&selection.output) else {
         return;
     };
+    selection.staged = true;
     if workspace_delta != 0 && !output.workspaces.is_empty() {
         selection.remember(snapshot);
         selection.workspace = wrap_index(

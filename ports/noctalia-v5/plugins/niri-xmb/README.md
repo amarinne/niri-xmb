@@ -50,6 +50,7 @@ The plugin sends multiple identity candidates to Noctalia's application icon res
 When Noctalia provides `runStream()`, the widget starts one `niri-xmb subscribe` child and consumes the daemon's NDJSON state stream without spawning per-tick `snapshot` or `status` processes during normal updates.
 
 - Frames are decoded as they arrive and applied at most once per update tick. Repeated generations collapse to the newest complete frame; an older generation or `content_revision` never replaces a newer one.
+- The strip ticks every 16 ms while frames or input arrive and once a second when nothing changes. A new frame, wheel step, click, or drop restores the fast tick at once.
 - Title-only updates preserve `generation` and bump `content_revision`.
 - Pointer, press/release, drag-threshold, and keyboard callbacks stay immediate; state application and icon resolution wait for the tick.
 - The stream appends a private `stream_end` frame so an exited child triggers bounded relaunch with backoff (capped at three launches per runtime).
