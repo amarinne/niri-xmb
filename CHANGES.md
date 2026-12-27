@@ -5,7 +5,8 @@
 - Fix a drop from the panel moving focus back to the window that was focused when the panel opened, after you had navigated or clicked somewhere else in it.
 - Fix a brief controller disconnect ending Navi mode. `reset_on_disconnect` now waits until every controller has been gone for ten seconds.
 - Fix a peek overlay staying on screen when it moved to another display while the pointer was resting on it.
-- Fix a panel with `popup.position = "cursor"` jumping when the pointer came back to it, and moving out of reach when `behavior.close_on_outside_click` is `false`.
+- Fix a panel with `popup.position = "cursor"` jumping when the pointer came back to it or arrived from another display, and moving out of reach when `behavior.close_on_outside_click` is `false`.
+- Fix the panel selection staying on the old window after you click another window, or a workspace in the built-in bar, and the panel stays open.
 - Fix a dragged peek overlay jumping back when the hotkey turns it into the full panel.
 - Fix a window that opens or closes replacing the selection you queued in `deferred` navigation, and a repeated `niri-xmb show` doing the same.
 - Fix `close_on_external_focus_change` and `close_on_drop` cancelling a drag in progress, and `close_on_drop` closing a panel that was reopened before the drop finished.

@@ -48,6 +48,38 @@ impl Selection {
         }
     }
 
+    /// Move to a window the user just focused. Nothing is left to confirm.
+    pub(crate) fn select_window(&mut self, id: u64, snapshot: &Snapshot) {
+        if let Some(window) = snapshot.window(id) {
+            self.select_target(window.workspace_id, Some(id), snapshot);
+        }
+    }
+
+    /// Move to a workspace the user just focused. Nothing is left to confirm.
+    pub(crate) fn select_workspace(&mut self, id: u64, snapshot: &Snapshot) {
+        self.select_target(id, None, snapshot);
+    }
+
+    fn select_target(&mut self, workspace_id: u64, window: Option<u64>, snapshot: &Snapshot) {
+        let Some((output, workspace)) = snapshot.outputs.values().find_map(|output| {
+            let workspace = output.workspaces.iter().find(|ws| ws.id == workspace_id)?;
+            Some((output, workspace))
+        }) else {
+            return;
+        };
+        self.clear_session();
+        self.output = output.name.clone();
+        self.workspace_id = Some(workspace_id);
+        self.window_id = window.or_else(|| {
+            workspace
+                .windows()
+                .nth(workspace.active_index())
+                .map(|window| window.id)
+        });
+        // Fills in the indexes from the identities above.
+        normalize(self, snapshot);
+    }
+
     /// Record the current position so returning to this workspace restores it.
     fn remember(&mut self, snapshot: &Snapshot) {
         if let (Some(workspace), Some(window)) = (

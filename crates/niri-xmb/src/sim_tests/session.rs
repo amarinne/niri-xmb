@@ -532,3 +532,174 @@ fn a_confirmed_drop_closes_only_its_own_idle_session() {
         assert_eq!(state.panel.is_open(), reopen);
     }
 }
+
+/// A peek is already on screen when the hotkey promotes it, so the pointer
+/// entering the panel's display afterwards must not move it.
+#[test]
+fn a_cursor_peek_promoted_by_hotkey_does_not_jump_to_the_pointer() {
+    use crate::config::PopupPosition;
+
+    let mut config = small_panel_config();
+    config.popup.position = PopupPosition::Cursor;
+    let (niri_tx, _niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    surfaces.visible_popups = HashSet::from(["DP-1".to_string()]);
+    state
+        .panel
+        .open_peek(HashSet::from(["DP-1".to_string()]), None);
+    for _ in 0..2 {
+        state.dirty = true;
+        state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    }
+    let raised = panel_origin(&surfaces, &renderer);
+
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    assert_eq!(state.panel.mode(), PopupMode::Manual);
+    for (at, event) in [
+        ((479.0, 100.0), UiEventKind::Leave),
+        ((400.0, 200.0), UiEventKind::Enter),
+    ] {
+        send_popup_event(
+            &mut state,
+            &mut surfaces,
+            &mut renderer,
+            &config,
+            &niri_tx,
+            at,
+            event,
+        );
+    }
+    assert_eq!(panel_origin(&surfaces, &renderer), raised);
+}
+
+/// Niri reports the pointer on a new surface before that surface's first frame
+/// callback. A later enter is the pointer arriving from another display.
+#[test]
+fn a_cursor_panel_stays_put_when_the_pointer_arrives_from_another_display() {
+    use crate::config::PopupPosition;
+
+    for on_this_display in [true, false] {
+        let mut config = small_panel_config();
+        config.popup.position = PopupPosition::Cursor;
+        let (niri_tx, _niri_rx) = unbounded();
+        let mut renderer = Renderer::new();
+        let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+        let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+        // A second session starts over, so the panel opens at the cursor again.
+        for session in 0..2 {
+            state
+                .show_manual_popup(&mut surfaces, &mut renderer, &config)
+                .unwrap();
+            state.dirty = true;
+            state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+            let opened = panel_origin(&surfaces, &renderer);
+            if !on_this_display {
+                // The first frame callback is back and nothing has entered.
+                state.dirty = true;
+                state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+            }
+            send_popup_event(
+                &mut state,
+                &mut surfaces,
+                &mut renderer,
+                &config,
+                &niri_tx,
+                (300.0 - 80.0 * f64::from(session), 30.0),
+                UiEventKind::Enter,
+            );
+            let now = panel_origin(&surfaces, &renderer);
+            assert_eq!(now != opened, on_this_display, "session {session}");
+            state.hide(&mut surfaces, &mut renderer).unwrap();
+            state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+        }
+    }
+}
+
+/// A click focuses its target in Niri. While the panel stays open, the
+/// selection has to go there too, or the next arrow key starts elsewhere.
+#[test]
+fn clicking_a_target_moves_the_selection_to_it() {
+    use crate::config::{BarConfig, NavigationMode};
+    use crate::render::HitTarget;
+    use crate::selection::{selected_window, selected_workspace};
+
+    let button = crate::daemon_core::BTN_LEFT;
+    for navigation in [NavigationMode::Live, NavigationMode::Deferred] {
+        // A window icon in the panel, then an empty workspace in the bar.
+        for in_panel in [true, false] {
+            let mut config = small_panel_config();
+            config.behavior.navigation = navigation;
+            config.behavior.close_on_window_click = false;
+            config.behavior.close_on_outside_click = false;
+            config.bars_enabled = true;
+            config.bars = vec![BarConfig {
+                output: "DP-1".into(),
+                ..BarConfig::default()
+            }];
+            let (niri_tx, niri_rx) = unbounded();
+            let mut renderer = Renderer::new();
+            let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+            let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+            state
+                .show_manual_popup(&mut surfaces, &mut renderer, &config)
+                .unwrap();
+            state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+            let surface = surfaces
+                .surfaces()
+                .into_iter()
+                .find(|surface| (surface.kind == SurfaceKind::Popup) == in_panel)
+                .unwrap();
+            let rect = renderer
+                .hit_zones(surface.id)
+                .iter()
+                .find(|zone| match &zone.target {
+                    HitTarget::Window { window_id, .. } => in_panel && *window_id == 22,
+                    HitTarget::Workspace { workspace_id } => !in_panel && *workspace_id == 3,
+                    _ => false,
+                })
+                .expect("the target is on screen")
+                .rect;
+            let (x, y) = (
+                f64::from(rect.x + rect.width / 2.0),
+                f64::from(rect.y + rect.height / 2.0),
+            );
+            for event in [
+                UiEventKind::Press { button },
+                UiEventKind::Release { button },
+            ] {
+                let event = UiEvent {
+                    surface_id: surface.id,
+                    kind: surface.kind,
+                    output: surface.output.clone(),
+                    x,
+                    y,
+                    global_x: x,
+                    global_y: y,
+                    event,
+                };
+                state
+                    .handle_ui_event(event, &mut surfaces, &mut renderer, &config, &niri_tx)
+                    .unwrap();
+            }
+            assert!(niri_rx.try_recv().is_ok(), "the click reaches Niri");
+            assert!(state.panel.is_open());
+            assert_eq!(
+                (
+                    selected_workspace(&state.selection, &state.snapshot),
+                    selected_window(&state.selection, &state.snapshot),
+                ),
+                if in_panel {
+                    (Some(2), Some(22))
+                } else {
+                    (Some(3), None)
+                },
+                "{navigation:?} in_panel={in_panel}"
+            );
+            assert!(!state.selection.is_staged(), "nothing is left to confirm");
+        }
+    }
+}

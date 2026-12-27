@@ -67,8 +67,9 @@ The daemon must add a popup surface when an output connects after startup.
 An absent output must not create visible empty content.
 `popup.surface_mode = "fixed"` must keep the panel on its initial output.
 `popup.surface_mode = "follow_active"` must follow focus after `follow_delay_ms`.
-`popup.position = "cursor"` must place the panel once per session on each output.
-The pointer entering again must not move it.
+`popup.position = "cursor"` must place the panel at the cursor when it opens on
+the output the cursor is on. The pointer arriving later must not move a panel
+that is on screen, including a promoted peek.
 
 Workspaces must run from top to bottom in each output map.
 Windows must follow Niri column order from left to right.
@@ -105,6 +106,7 @@ Behavior settings must independently control closure after these actions:
 - Run the toggle command.
 
 An action that keeps the popup open must preserve valid navigation state.
+A click that focuses a window or workspace must move the selection to it.
 An action that closes the popup must release all input focus and capture surfaces.
 
 ## Keyboard navigation

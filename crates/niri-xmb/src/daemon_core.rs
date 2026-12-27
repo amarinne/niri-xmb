@@ -137,6 +137,8 @@ pub(crate) struct DaemonCore {
     pub(crate) dirty: bool,
     dirty_surfaces: HashSet<usize>,
     known_surfaces: HashSet<usize>,
+    /// Popup surfaces that have shown a frame in this session.
+    shown_popups: HashSet<usize>,
     pub(crate) running: bool,
 }
 
@@ -176,6 +178,7 @@ impl DaemonCore {
             dirty: true,
             dirty_surfaces: HashSet::new(),
             known_surfaces: HashSet::new(),
+            shown_popups: HashSet::new(),
             running: true,
         }
     }
@@ -196,6 +199,7 @@ impl DaemonCore {
         surfaces.hide_all_popups()?;
         self.panel.close();
         self.close_on_release = false;
+        self.shown_popups.clear();
         if was_open {
             // A drop still waiting for Niri belongs to the session that ends
             // here, so its confirmation must not close the next one.
@@ -753,6 +757,15 @@ impl DaemonCore {
         let live_ids: HashSet<usize> = surface_infos.iter().map(|surface| surface.id).collect();
         self.dirty_surfaces.retain(|id| live_ids.contains(id));
         self.known_surfaces.retain(|id| live_ids.contains(id));
+        self.shown_popups.retain(|id| live_ids.contains(id));
+        // Niri reports a pointer resting on a new surface before it sends the
+        // surface's first frame callback. Once that is back, any enter is the
+        // pointer arriving later, and a panel on screen must not move to it.
+        for surface in &surface_infos {
+            if surface.frame_ready && self.shown_popups.contains(&surface.id) {
+                renderer.keep_popup_origin(&surface.output);
+            }
+        }
         if self.dirty {
             self.dirty_surfaces.extend(live_ids.iter().copied());
             self.dirty = false;
@@ -788,6 +801,9 @@ impl DaemonCore {
                     selection_visual.as_ref(),
                 ) {
                     presented = surfaces.present(surface.id, frame.pixels, frame.damage)?;
+                    if presented && surface.kind == SurfaceKind::Popup {
+                        self.shown_popups.insert(surface.id);
+                    }
                 }
                 if surface.kind == SurfaceKind::Popup
                     && panel_input_rect_wanted

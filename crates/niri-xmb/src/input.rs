@@ -143,9 +143,10 @@ impl DaemonCore {
         config: &Config,
         niri_tx: &crossbeam_channel::Sender<NiriRequest>,
     ) -> Result<bool> {
-        // The first enter on a surface that covers its display tells where the
-        // cursor was when the panel opened. With panel-only input an enter is
-        // the pointer reaching the panel, which must then stay put.
+        // An enter before the first frame callback of a surface that covers its
+        // display tells where the cursor was when the panel opened; `draw`
+        // settles the panel after that. With panel-only input an enter is the
+        // pointer reaching the panel, which must then stay put.
         if matches!(event.kind, SurfaceKind::Popup)
             && config.popup.position == PopupPosition::Cursor
             && matches!(event.event, UiEventKind::Enter)
@@ -178,6 +179,8 @@ impl DaemonCore {
                                 NiriCommand::FocusWorkspace(workspace_id),
                             );
                             if submitted {
+                                self.selection
+                                    .select_workspace(workspace_id, &self.snapshot);
                                 self.suppress_peek();
                             }
                             if submitted
@@ -384,6 +387,7 @@ impl DaemonCore {
                         let submitted =
                             submit_niri_command(niri_tx, NiriCommand::FocusWindow(window_id));
                         if submitted {
+                            self.selection.select_window(window_id, &self.snapshot);
                             self.suppress_peek();
                         }
                         if submitted
