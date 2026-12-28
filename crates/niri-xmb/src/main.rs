@@ -387,10 +387,12 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     // The hub must exist before the gamepad service starts so its reader
     // threads can push live frames to subscribers from the first event.
     let subscriptions = std::sync::Arc::new(subscribe::SubscriptionHub::new());
-    let gamepad = gamepad::GamepadService::start(
+    let mode_handoff = gamepad::ModeHandoff::from_env();
+    let mut gamepad = gamepad::GamepadService::start_with_handoff(
         &config.gamepad,
         wake.handle(),
         Some(Arc::clone(&subscriptions)),
+        mode_handoff.as_ref(),
     );
     let mut keyboard_emitter = init_keyboard_emitter(&config.gamepad, KeyboardEmitter::new);
     if gamepad.is_none() {
@@ -430,6 +432,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
 
     let mut wait_timeout = Duration::ZERO;
     let mut niri_watchdog = NiriWatchdog::default();
+    let mut niri_gone = false;
     tracing::info!(
         config = %config_path.display(),
         background = %config.style.background,
@@ -444,6 +447,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
                 // nothing to reconnect to, so exit cleanly for the unit rather
                 // than as a failure it would retry.
                 if !niri::socket_exists() {
+                    niri_gone = true;
                     state.running = false;
                     break;
                 }
@@ -501,6 +505,7 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
             ) == NiriLiveness::Gone
             {
                 tracing::info!("Niri is gone; shutting down");
+                niri_gone = true;
                 state.running = false;
                 break;
             }
@@ -578,6 +583,17 @@ fn run_daemon(config_path: PathBuf) -> Result<()> {
     // instance lock releases, and drop pad grabs before exiting.
     if let Err(error) = surfaces.hide_all_popups() {
         tracing::debug!(%error, "failed to hide popups during shutdown");
+    }
+    if let Some(handoff) = mode_handoff.as_ref() {
+        if !niri_gone && loop_result.is_ok() && niri::socket_exists() {
+            if let Some(service) = gamepad.as_mut() {
+                service.save_handoff(handoff);
+            } else {
+                handoff.discard();
+            }
+        } else {
+            handoff.discard();
+        }
     }
     drop(control_rx);
     drop(state);

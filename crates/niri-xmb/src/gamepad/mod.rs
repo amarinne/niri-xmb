@@ -10,6 +10,7 @@
 mod context;
 mod discovery;
 mod emitter;
+mod handoff;
 mod navi;
 mod presets;
 mod reader;
@@ -21,6 +22,7 @@ mod test_support;
 mod xmb;
 
 pub use emitter::KeyboardEmitter;
+pub use handoff::ModeHandoff;
 pub use shared::{
     DeviceCandidate, DiscoverySnapshot, GamepadDiscoveryError, NodeId, SysfsMetadata,
     discover_automatic, discover_snapshot, is_accepted_capability, normalize_event_for_preset,

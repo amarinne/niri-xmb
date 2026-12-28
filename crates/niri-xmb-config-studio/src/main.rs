@@ -443,6 +443,9 @@ struct StudioApp {
     last_source: verbs::VerbSource,
     /// The native text box an open keyboard typed into last frame.
     osk_native_focus: Option<Id>,
+    /// Shared status handle reporting unsaved edits and UI liveness to a
+    /// second studio launch.
+    instance_status: Option<single_instance::InstanceStatusHandle>,
 }
 
 impl StudioApp {
@@ -567,6 +570,7 @@ impl StudioApp {
             field_edit: None,
             last_source: verbs::VerbSource::Keyboard,
             osk_native_focus: None,
+            instance_status: None,
         };
         // Headless test builds must never connect to a running user daemon
         // on $XDG_RUNTIME_DIR; tests drive `live` directly instead.
@@ -580,6 +584,11 @@ impl StudioApp {
         }
         app.load();
         app
+    }
+
+    fn with_instance_status(mut self, status: single_instance::InstanceStatusHandle) -> Self {
+        self.instance_status = Some(status);
+        self
     }
 
     fn ensure_textures(&mut self, ctx: &egui::Context) {
@@ -1999,6 +2008,9 @@ impl eframe::App for StudioApp {
                 }
             }
         }
+        if let Some(status) = &self.instance_status {
+            status.report_frame(self.dirty() || self.flydigi.dirty(), ctx);
+        }
         // Live frames wake egui from the stream thread as they arrive.
         // This slow tick only ages the "last frame" readout and covers the
         // popup/keyboard views, which have no pushed feed of their own.
@@ -2169,10 +2181,14 @@ fn main() -> Result<()> {
         return run_shortcuts(env::args().skip(2));
     }
     let (config, niri_xmb) = parse_args()?;
-    // Single instance with takeover: a new launch terminates the old studio
-    // and becomes active, so duplicate windows and orphaned subscribe streams
-    // cannot accumulate. The guard holds the flock until process exit.
-    let _instance = single_instance::acquire_single_instance()?;
+    // Single instance: focus a responsive studio that holds unsaved edits;
+    // otherwise take over so duplicate windows and orphaned subscribe streams
+    // cannot accumulate. The guard holds the flock and probe socket until exit.
+    let instance = match single_instance::acquire_single_instance()? {
+        single_instance::AcquireOutcome::Acquired(guard) => guard,
+        single_instance::AcquireOutcome::FocusedExisting => return Ok(()),
+    };
+    let instance_status = instance.status_handle();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("niri-xmb-config-studio")
@@ -2183,9 +2199,14 @@ fn main() -> Result<()> {
     eframe::run_native(
         "niri-xmb Config Studio",
         options,
-        Box::new(move |cc| Ok(Box::new(StudioApp::new(cc, config, niri_xmb)))),
+        Box::new(move |cc| {
+            Ok(Box::new(
+                StudioApp::new(cc, config, niri_xmb).with_instance_status(instance_status),
+            ))
+        }),
     )
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    drop(instance);
     Ok(())
 }
 

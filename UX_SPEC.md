@@ -106,6 +106,8 @@ Behavior settings must independently control closure after these actions:
 - Run the toggle command.
 
 An action that keeps the popup open must preserve valid navigation state.
+Clicking the empty part of a workspace row in the panel must focus that
+workspace, follow `close_on_workspace_click`, and move selection to it.
 A click that focuses a window or workspace must move the selection to it.
 An action that closes the popup must release all input focus and capture surfaces.
 
@@ -133,9 +135,12 @@ their input capabilities. Outside the manual popup, game mode leaves the pad
 ungrabbed so games receive normal input. The mode toggle
 (`gamepad.mode.toggle`, default `BTN_MODE`+`BTN_START`) switches to **navi**
 mode, which grabs the device and activates desktop navigation. The completing
-toggle press is consumed. With `reset_on_disconnect`, the requested mode resets
-to game only after no readers or candidate devices remain for ten seconds, so a
-radio dropout, a power cycle, or a cable swap keeps the mode.
+toggle press is consumed. A daemon restart in the same Niri session (including
+Config Studio Hot Save) keeps the requested mode unless `gamepad.mode.default`
+itself changed; a fresh login or boot starts in `gamepad.mode.default`. With
+`reset_on_disconnect`, the requested mode resets to `gamepad.mode.default` only
+after no readers or candidate devices remain for ten seconds (counting across
+restarts), so a radio dropout, a power cycle, or a cable swap keeps the mode.
 
 Navi mode maps stick motion, clicks, and scroll through the Wayland virtual
 pointer. The default base bindings are left stick pointer, right stick scroll,
@@ -544,7 +549,10 @@ The active daemon must keep its current configuration after validation failure.
 
 Opening Config Studio when `config.toml` does not exist must load built-in
 defaults directly without an initialization gate; the first Save & Restart (or
-Hot Save) creates the file.
+Hot Save) creates the file. Opening a second Config Studio while a responsive
+instance holds unsaved edits (config, theme, or FlyDigi) must focus that window
+instead of closing it; with no unsaved edits, or if the first window is hung,
+the new launch takes over.
 
 A referenced theme may contain a partial `[style]` table.
 Theme fields must override matching fields from the main configuration.

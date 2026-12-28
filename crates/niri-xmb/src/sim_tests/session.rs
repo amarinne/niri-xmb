@@ -703,3 +703,269 @@ fn clicking_a_target_moves_the_selection_to_it() {
         }
     }
 }
+
+/// Clicking the empty part of a workspace row in the panel focuses that
+/// workspace, moves selection to it, and honors `close_on_workspace_click`,
+/// while leaving window drag-to-row, border drag, and outside clicks intact.
+#[test]
+fn clicking_an_empty_panel_workspace_row_focuses_it_and_keeps_gestures_working() {
+    use crate::config::NavigationMode;
+    use crate::niri::NiriCommand;
+    use crate::render::HitTarget;
+    use crate::selection::{selected_window, selected_workspace};
+
+    let button = crate::daemon_core::BTN_LEFT;
+
+    for close_on_click in [false, true] {
+        for navigation in [NavigationMode::Live, NavigationMode::Deferred] {
+            for target_ws in [2u64, 3u64] {
+                let mut config = small_panel_config();
+                config.popup.height = crate::config::ConfigLength::Pixels(360.0);
+                config.popup.canvas_height = crate::config::ConfigLength::Pixels(340.0);
+                config.behavior.navigation = navigation;
+                config.behavior.close_on_workspace_click = close_on_click;
+                config.behavior.close_on_outside_click = true;
+                let (niri_tx, niri_rx) = unbounded();
+                let mut renderer = Renderer::new();
+                let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+                let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+                state
+                    .show_manual_popup(&mut surfaces, &mut renderer, &config)
+                    .unwrap();
+                state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+                let surface = surfaces
+                    .surfaces()
+                    .into_iter()
+                    .find(|surface| surface.kind == SurfaceKind::Popup)
+                    .unwrap();
+
+                // Pick a point on the workspace row that hits Canvas (not a window icon or gap).
+                let row = renderer
+                    .hit_zones(surface.id)
+                    .iter()
+                    .find(|zone| {
+                        matches!(
+                            zone.target,
+                            HitTarget::Canvas { workspace_id, .. } if workspace_id == target_ws
+                        )
+                    })
+                    .expect("workspace canvas zone exists")
+                    .rect;
+                let click_x = f64::from(row.x + 8.0);
+                let click_y = f64::from(row.y + row.height * 0.5);
+                assert!(
+                    matches!(
+                        renderer.hit_test(surface.id, click_x, click_y),
+                        Some(HitTarget::Canvas { workspace_id, .. }) if *workspace_id == target_ws
+                    ),
+                    "click point must hit the empty part of workspace {target_ws}"
+                );
+
+                send_popup_event(
+                    &mut state,
+                    &mut surfaces,
+                    &mut renderer,
+                    &config,
+                    &niri_tx,
+                    (click_x, click_y),
+                    UiEventKind::Press { button },
+                );
+                if state.panel.is_open() {
+                    send_popup_event(
+                        &mut state,
+                        &mut surfaces,
+                        &mut renderer,
+                        &config,
+                        &niri_tx,
+                        (click_x, click_y),
+                        UiEventKind::Release { button },
+                    );
+                }
+
+                let sent = niri_rx
+                    .try_recv()
+                    .expect("clicking empty row must send FocusWorkspace to Niri");
+                assert!(
+                    matches!(sent.command, NiriCommand::FocusWorkspace(id) if id == target_ws),
+                    "expected FocusWorkspace({target_ws}), got {:?}",
+                    sent.command
+                );
+                assert_eq!(state.panel.is_open(), !close_on_click);
+                if !close_on_click {
+                    assert_eq!(
+                        selected_workspace(&state.selection, &state.snapshot),
+                        Some(target_ws),
+                        "selection must follow the clicked workspace row"
+                    );
+                    let expected_win = if target_ws == 2 { Some(21) } else { None };
+                    assert_eq!(
+                        selected_window(&state.selection, &state.snapshot),
+                        expected_win
+                    );
+                    assert!(!state.selection.is_staged());
+                }
+            }
+        }
+    }
+
+    // Dragging a window onto a workspace row, dragging the panel border, and
+    // clicking outside the panel must all still work.
+    let mut config = small_panel_config();
+    config.popup.height = crate::config::ConfigLength::Pixels(360.0);
+    config.popup.canvas_height = crate::config::ConfigLength::Pixels(340.0);
+    config.behavior.border_drag = true;
+    config.behavior.close_on_drop = false;
+    config.behavior.close_on_outside_click = true;
+    config.behavior.close_on_workspace_click = false;
+    let (niri_tx, niri_rx) = unbounded();
+    let mut renderer = Renderer::new();
+    let mut surfaces = FakeSurfaceSink::new(&["DP-1"]);
+    let mut state = DaemonCore::new(build_sim_snapshot(1), Instant::now());
+    state
+        .show_manual_popup(&mut surfaces, &mut renderer, &config)
+        .unwrap();
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    let surface = surfaces
+        .surfaces()
+        .into_iter()
+        .find(|surface| surface.kind == SurfaceKind::Popup)
+        .unwrap();
+
+    // 1. Window drag onto empty part of workspace 3 row.
+    let win_rect = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .find(|zone| matches!(zone.target, HitTarget::Window { window_id: 11, .. }))
+        .unwrap()
+        .rect;
+    let ws3_rect = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .find(|zone| {
+            matches!(
+                zone.target,
+                HitTarget::Canvas {
+                    workspace_id: 3,
+                    ..
+                }
+            )
+        })
+        .unwrap()
+        .rect;
+    let start = (
+        f64::from(win_rect.x + win_rect.width * 0.5),
+        f64::from(win_rect.y + win_rect.height * 0.5),
+    );
+    let drop_at = (
+        f64::from(ws3_rect.x + 8.0),
+        f64::from(ws3_rect.y + ws3_rect.height * 0.5),
+    );
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        start,
+        UiEventKind::Press { button },
+    );
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        drop_at,
+        UiEventKind::Motion,
+    );
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        drop_at,
+        UiEventKind::Release { button },
+    );
+    let mut saw_move = false;
+    while let Ok(req) = niri_rx.try_recv() {
+        if matches!(
+            req.command,
+            NiriCommand::MoveTiled {
+                window_id: 11,
+                workspace_id: 3,
+                ..
+            }
+        ) {
+            saw_move = true;
+        }
+    }
+    assert!(
+        saw_move,
+        "window drag onto workspace row must still dispatch MoveTiled"
+    );
+
+    // 2. Panel border drag moves the panel without focusing a workspace.
+    let before_origin = panel_origin(&surfaces, &renderer);
+    let panel_rect = renderer
+        .hit_zones(surface.id)
+        .iter()
+        .find(|zone| matches!(zone.target, HitTarget::Panel))
+        .unwrap()
+        .rect;
+    let border_start = (f64::from(panel_rect.x + 2.0), f64::from(panel_rect.y + 2.0));
+    let border_end = (border_start.0 + 30.0, border_start.1 + 20.0);
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        border_start,
+        UiEventKind::Press { button },
+    );
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        border_end,
+        UiEventKind::Motion,
+    );
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        border_end,
+        UiEventKind::Release { button },
+    );
+    state.dirty = true;
+    state.draw(&mut surfaces, &mut renderer, &config).unwrap();
+    assert_ne!(
+        panel_origin(&surfaces, &renderer),
+        before_origin,
+        "border drag must still move the panel"
+    );
+    assert!(
+        niri_rx.try_recv().is_err(),
+        "border drag must not send a workspace focus command"
+    );
+
+    // 3. Outside click closes the panel.
+    send_popup_event(
+        &mut state,
+        &mut surfaces,
+        &mut renderer,
+        &config,
+        &niri_tx,
+        (2.0, 2.0),
+        UiEventKind::Press { button },
+    );
+    assert!(
+        !state.panel.is_open(),
+        "outside click must still close the panel"
+    );
+}
