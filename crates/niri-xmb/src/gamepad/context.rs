@@ -108,9 +108,10 @@ impl PadContext {
         self.generation += 1;
     }
 
-    pub fn reset_requested_to_game(&mut self) -> bool {
-        if self.requested != GamepadMode::Game {
-            self.requested = GamepadMode::Game;
+    /// Return the requested mode to `mode`, the configured default.
+    pub fn reset_requested_to(&mut self, mode: GamepadMode) -> bool {
+        if self.requested != mode {
+            self.requested = mode;
             self.revision += 1;
             self.generation += 1;
             true

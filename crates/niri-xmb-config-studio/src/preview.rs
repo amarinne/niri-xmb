@@ -190,7 +190,7 @@ impl PreviewState {
                     command: ControlCommand::FocusWindow { window_id },
                 });
             }
-            PreviewTarget::Workspace { workspace_id } => {
+            PreviewTarget::Workspace { workspace_id } | PreviewTarget::Canvas { workspace_id } => {
                 if let Some(output) = output {
                     self.selection = Some(PreviewSelection {
                         output,
@@ -204,7 +204,7 @@ impl PreviewState {
                     command: ControlCommand::FocusWorkspace { workspace_id },
                 });
             }
-            PreviewTarget::Panel | PreviewTarget::Canvas { .. } => {}
+            PreviewTarget::Panel => {}
         }
     }
 }
@@ -491,7 +491,11 @@ impl StudioApp {
         }
         if matches!(
             target,
-            Some(PreviewTarget::Window { .. } | PreviewTarget::Workspace { .. })
+            Some(
+                PreviewTarget::Window { .. }
+                    | PreviewTarget::Workspace { .. }
+                    | PreviewTarget::Canvas { .. }
+            )
         ) {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1204,6 +1208,57 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("worker delivered focus-window command");
         assert_eq!(line, "focus-window 42");
+        server.join().expect("server thread finished");
+    }
+
+    #[test]
+    fn preview_canvas_click_focuses_workspace_and_updates_selection() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        struct SocketCleanup(PathBuf);
+        impl Drop for SocketCleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let socket = PathBuf::from(format!(
+            "/tmp/niri-xmb-preview-canvas-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).expect("bind test control socket");
+        let _cleanup = SocketCleanup(socket.clone());
+
+        let (received_tx, received_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+            reader.read_line(&mut line).expect("read command");
+            let _ = received_tx.send(line);
+            let _ = stream.write_all(b"ok\n");
+        });
+
+        let mut preview = PreviewState::new();
+        preview.click(
+            socket,
+            PreviewTarget::Canvas { workspace_id: 9 },
+            Some("DP-1".to_string()),
+        );
+        assert_eq!(
+            preview.selection,
+            Some(PreviewSelection {
+                output: "DP-1".to_string(),
+                workspace_id: 9,
+                window_id: None,
+            })
+        );
+        let line = received_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker delivered focus-workspace command");
+        assert_eq!(line, "focus-workspace 9");
         server.join().expect("server thread finished");
     }
 

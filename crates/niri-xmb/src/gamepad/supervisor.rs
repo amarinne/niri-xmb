@@ -3,6 +3,7 @@
 use super::GamepadEvent;
 use super::context::{OutputLedger, PadContext, QueuedItem};
 use super::discovery::hotplug_diff;
+use super::handoff::{ModeHandoff, Outgoing};
 use super::navi::NaviRuntime;
 use super::presets::{binding_map_for, has_gamepad_input, record_controller};
 use super::reader::{ReaderLoopArgs, reader_loop};
@@ -33,10 +34,11 @@ use std::time::{Duration, Instant};
 const HOTPLUG_POLL_INTERVAL: Duration = Duration::from_millis(500);
 const HOTPLUG_INOTIFY_FALLBACK: Duration = Duration::from_secs(60);
 const READER_RETRY_BACKOFF: Duration = Duration::from_secs(2);
-/// How long every controller must stay gone before `reset_on_disconnect` ends
-/// Navi mode. A radio dropout, a power cycle, a cable swap, and FlyDigi
-/// configuration access all remove the pad for a few seconds and bring it back.
-const DISCONNECT_RESET_GRACE: Duration = Duration::from_secs(10);
+/// How long every controller must stay gone before `reset_on_disconnect`
+/// returns the requested mode to `gamepad.mode.default`. A radio dropout, a
+/// power cycle, a cable swap, and FlyDigi configuration access all remove the
+/// pad for a few seconds and bring it back.
+pub(super) const DISCONNECT_RESET_GRACE: Duration = Duration::from_secs(10);
 const MAX_DISCOVERY_ERRORS: usize = 8;
 
 /// Non-blocking Linux `inotify` watcher for `/dev/input` hotplug events.
@@ -103,6 +105,11 @@ fn paths_under_dev_input(configured: &[String]) -> bool {
     })
 }
 
+struct SupervisorExit {
+    had_active: bool,
+    away_for: Option<Duration>,
+}
+
 /// A running gamepad hotplug watcher.
 ///
 /// Dropping the service stops the watcher and joins every reader. The receiver
@@ -111,8 +118,9 @@ pub struct GamepadService {
     rx: Receiver<QueuedItem>,
     outputs: Mutex<OutputLedger>,
     shared: GamepadShared,
+    default_mode: GamepadMode,
     supervisor_wake: Option<WakeHandle>,
-    supervisor: Option<JoinHandle<()>>,
+    supervisor: Option<JoinHandle<SupervisorExit>>,
     publisher: Option<JoinHandle<()>>,
 }
 
@@ -175,6 +183,8 @@ pub(super) struct SupervisorState {
     had_active: bool,
     /// Since when no controller has been connected, after one was.
     disconnected_since: Option<Instant>,
+    /// Away time carried across a daemon restart before `disconnected_since`.
+    disconnected_prior: Duration,
 }
 
 impl Default for SupervisorState {
@@ -220,7 +230,29 @@ impl SupervisorState {
             skipped: HashSet::new(),
             had_active: false,
             disconnected_since: None,
+            disconnected_prior: Duration::ZERO,
         }
+    }
+
+    /// Seed the state machine from a stopping daemon's handoff so a restart
+    /// while a controller is away continues the remaining disconnect grace
+    /// instead of freezing or restarting it.
+    pub(super) fn from_restart(had_active: bool, away_for: Option<Duration>, now: Instant) -> Self {
+        let disconnected_prior = away_for.unwrap_or(Duration::ZERO);
+        let disconnected_since = (had_active && away_for.is_some()).then_some(now);
+        Self {
+            had_active,
+            disconnected_since,
+            disconnected_prior,
+            ..Self::new()
+        }
+    }
+
+    pub(super) fn disconnect_away_duration(&self, now: Instant) -> Option<Duration> {
+        self.disconnected_since.map(|since| {
+            self.disconnected_prior
+                .saturating_add(now.saturating_duration_since(since))
+        })
     }
 
     /// Reconcile a fresh discovery snapshot against the currently running and
@@ -360,9 +392,9 @@ impl SupervisorState {
         }
     }
 
-    /// Whether the supervisor should reset Navi mode back to Game: the last
-    /// active controller disconnected, and none came back within
-    /// [`DISCONNECT_RESET_GRACE`].
+    /// Whether the supervisor should reset the requested mode back to
+    /// `gamepad.mode.default`: the last active controller disconnected, and
+    /// none came back within [`DISCONNECT_RESET_GRACE`].
     pub(super) fn should_reset_mode(
         &mut self,
         active_is_empty: bool,
@@ -372,13 +404,18 @@ impl SupervisorState {
     ) -> bool {
         if !(self.had_active && active_is_empty && desired_is_empty && reset_on_disconnect) {
             self.disconnected_since = None;
+            self.disconnected_prior = Duration::ZERO;
             return false;
         }
         let since = *self.disconnected_since.get_or_insert(now);
-        if now.saturating_duration_since(since) < DISCONNECT_RESET_GRACE {
+        let away = self
+            .disconnected_prior
+            .saturating_add(now.saturating_duration_since(since));
+        if away < DISCONNECT_RESET_GRACE {
             return false;
         }
         self.disconnected_since = None;
+        self.disconnected_prior = Duration::ZERO;
         self.had_active = false;
         true
     }
@@ -407,10 +444,9 @@ impl SupervisorState {
             .retry_at
             .values()
             .copied()
-            .chain(
-                self.disconnected_since
-                    .map(|since| since + DISCONNECT_RESET_GRACE),
-            )
+            .chain(self.disconnected_since.map(|since| {
+                since + DISCONNECT_RESET_GRACE.saturating_sub(self.disconnected_prior)
+            }))
             .map(|until| until.saturating_duration_since(now))
             .min();
         let base = if has_inotify {
@@ -436,6 +472,21 @@ impl GamepadService {
         wake: WakeHandle,
         hub: Option<Arc<crate::subscribe::SubscriptionHub>>,
     ) -> Option<Self> {
+        Self::start_with_handoff(config, wake, hub, None)
+    }
+
+    /// Start the hotplug watcher, consuming any restart handoff from a
+    /// stopping daemon in the same Niri session.
+    pub fn start_with_handoff(
+        config: &GamepadConfig,
+        wake: WakeHandle,
+        hub: Option<Arc<crate::subscribe::SubscriptionHub>>,
+        handoff: Option<&ModeHandoff>,
+    ) -> Option<Self> {
+        // Consume any prior handoff even when gamepad input is disabled now,
+        // so re-enabling it later starts cleanly in the configured default.
+        let restored =
+            handoff.and_then(|h| h.take(config.mode.default, config.mode.reset_on_disconnect));
         if !config.enabled {
             return None;
         }
@@ -456,8 +507,11 @@ impl GamepadService {
         // Releases must never be dropped or block a reader being joined.
         let (tx, rx) = unbounded();
         let stop = Arc::new(AtomicBool::new(false));
+        let default_mode = navi.default_mode;
+        let initial_mode = restored.map_or(default_mode, |r| r.mode);
+        let initial_supervisor = restored.map(|r| (r.had_pad, r.away_for));
         let context =
-            PadContext::new(navi.default_mode).with_studio_navigation(config.studio_navigation);
+            PadContext::new(initial_mode).with_studio_navigation(config.studio_navigation);
         let initial_generation = context.generation;
         let initial_revision = context.revision;
         let discovery = GamepadDiscoveryStatus {
@@ -517,15 +571,16 @@ impl GamepadService {
             thread::Builder::new()
                 .name("niri-xmb-gamepad-hotplug".into())
                 .spawn(move || {
-                    supervisor_loop(
+                    supervisor_loop(SupervisorLoopArgs {
                         config,
                         combo_codes,
                         navi,
                         shared,
                         tx,
-                        supervisor_pipe,
-                        wake_handle,
-                    )
+                        wake_pipe: supervisor_pipe,
+                        supervisor_wake: wake_handle,
+                        initial_supervisor,
+                    })
                 })
         };
         match supervisor {
@@ -533,6 +588,7 @@ impl GamepadService {
                 rx,
                 outputs: Mutex::new(OutputLedger::default()),
                 shared,
+                default_mode,
                 supervisor_wake,
                 supervisor: Some(handle),
                 publisher,
@@ -607,10 +663,7 @@ impl GamepadService {
             }
         }
     }
-}
-
-impl Drop for GamepadService {
-    fn drop(&mut self) {
+    fn stop_supervisor(&mut self) -> Option<SupervisorExit> {
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Ok(state) = self.shared.state.lock() {
             state.wake_all_readers();
@@ -618,11 +671,33 @@ impl Drop for GamepadService {
         if let Some(wake) = &self.supervisor_wake {
             wake.wake();
         }
-        // Wake the publisher so it sees `stop` instead of parking on recv.
         let _ = self.shared.live_notify.try_send(());
-        if let Some(supervisor) = self.supervisor.take() {
-            let _ = supervisor.join();
-        }
+        self.supervisor.take().and_then(|handle| handle.join().ok())
+    }
+
+    /// Stop the hotplug supervisor and write the current requested pad mode
+    /// and disconnect grace state for the replacement daemon.
+    pub fn save_handoff(&mut self, handoff: &ModeHandoff) {
+        let exit = self.stop_supervisor();
+        let mode = self
+            .shared
+            .state
+            .lock()
+            .map(|state| state.context.requested)
+            .unwrap_or(self.default_mode);
+        let (had_pad, away_for) = exit.map_or((false, None), |e| (e.had_active, e.away_for));
+        handoff.store(Outgoing {
+            mode,
+            default: self.default_mode,
+            had_pad,
+            away_for,
+        });
+    }
+}
+
+impl Drop for GamepadService {
+    fn drop(&mut self) {
+        let _ = self.stop_supervisor();
         let _ = self.shared.live_notify.try_send(());
         if let Some(publisher) = self.publisher.take() {
             let _ = publisher.join();
@@ -630,7 +705,11 @@ impl Drop for GamepadService {
     }
 }
 
-fn supervisor_loop(
+fn apply_disconnect_reset(state: &mut GamepadSharedState, default_mode: GamepadMode) -> bool {
+    state.context.reset_requested_to(default_mode)
+}
+
+struct SupervisorLoopArgs {
     config: Arc<GamepadConfig>,
     combo_codes: Arc<HashSet<u16>>,
     navi: Arc<NaviRuntime>,
@@ -638,9 +717,27 @@ fn supervisor_loop(
     tx: Sender<QueuedItem>,
     wake_pipe: Option<WakePipe>,
     supervisor_wake: Option<WakeHandle>,
-) {
+    initial_supervisor: Option<(bool, Option<Duration>)>,
+}
+
+fn supervisor_loop(args: SupervisorLoopArgs) -> SupervisorExit {
+    let SupervisorLoopArgs {
+        config,
+        combo_codes,
+        navi,
+        shared,
+        tx,
+        wake_pipe,
+        supervisor_wake,
+        initial_supervisor,
+    } = args;
     let mut active: HashMap<NodeId, ActiveReader> = HashMap::new();
-    let mut supervisor = SupervisorState::new();
+    let mut supervisor = match initial_supervisor {
+        Some((had_active, away_for)) => {
+            SupervisorState::from_restart(had_active, away_for, Instant::now())
+        }
+        None => SupervisorState::new(),
+    };
     let mut watcher = if paths_under_dev_input(&config.devices) {
         InputDirWatcher::new(&[Path::new("/dev/input")])
     } else {
@@ -776,7 +873,7 @@ fn supervisor_loop(
             state
                 .live
                 .retain(|path, _| live_session_is_active(path, &reader_paths));
-            if reset_mode && state.context.reset_requested_to_game() {
+            if reset_mode && apply_disconnect_reset(&mut state, navi.default_mode) {
                 shared.publish_context(&state.context);
                 state.wake_all_readers();
                 wake_daemon = true;
@@ -811,6 +908,10 @@ fn supervisor_loop(
         state.readers.clear();
     }
     tracing::info!("gamepad hotplug watcher stopped");
+    SupervisorExit {
+        had_active: supervisor.had_active,
+        away_for: supervisor.disconnect_away_duration(Instant::now()),
+    }
 }
 
 fn wait_for_hotplug_or_stop(
@@ -1947,6 +2048,259 @@ mod compatibility_tests {
             elapsed < Duration::from_secs(1),
             "inotify should wake immediately on file creation, took {elapsed:?}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// N2: after every controller has been gone for 10 s, `reset_on_disconnect`
+    /// returns the requested mode to `gamepad.mode.default`, not always Game.
+    #[test]
+    fn disconnect_resets_to_configured_default_mode() {
+        for (default_mode, toggled_mode) in [
+            (GamepadMode::Navi, GamepadMode::Game),
+            (GamepadMode::Game, GamepadMode::Navi),
+        ] {
+            let mut state = GamepadSharedState {
+                context: PadContext::new(default_mode),
+                readers: HashMap::new(),
+                reader_wakes: HashMap::new(),
+                connected: Vec::new(),
+                live: HashMap::new(),
+                discovery: GamepadDiscoveryStatus {
+                    mode: "automatic".into(),
+                    last_scan_ms: 0,
+                    candidates: 0,
+                    accepted: 0,
+                    rejected: 0,
+                    errors: Vec::new(),
+                },
+            };
+            // Already at default: reset is a no-op.
+            assert!(!apply_disconnect_reset(&mut state, default_mode));
+            assert_eq!(state.context.requested, default_mode);
+
+            // Toggle to the other mode, then fire disconnect reset.
+            state.context.toggle();
+            assert_eq!(state.context.requested, toggled_mode);
+            let prev_gen = state.context.generation;
+            assert!(
+                apply_disconnect_reset(&mut state, default_mode),
+                "disconnect reset must restore default {default_mode:?}"
+            );
+            assert_eq!(state.context.requested, default_mode);
+            assert_eq!(state.context.generation, prev_gen + 1);
+        }
+    }
+
+    /// N1: a daemon restart in the same Niri session keeps the requested pad
+    /// mode (even when `default = navi` and the user toggled to `game`), while
+    /// a fresh login or a config edit to `gamepad.mode.default` uses default.
+    #[test]
+    fn restart_handoff_keeps_requested_mode_and_fresh_start_uses_default() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-pad-restart-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let handoff_path = dir.join("niri-xmb.pad-mode.json");
+        let session = ModeHandoff::at(handoff_path.clone(), "niri.100.sock".into());
+        let absent = dir.join("absent-pad");
+
+        let mut config = GamepadConfig {
+            enabled: true,
+            devices: vec![absent.display().to_string()],
+            ..GamepadConfig::default()
+        };
+        config.mode.default = GamepadMode::Navi;
+
+        // First daemon starts in configured default (Navi), user toggles to Game.
+        let wake1 = WakePipe::new().unwrap();
+        let mut first =
+            GamepadService::start_with_handoff(&config, wake1.handle(), None, Some(&session))
+                .expect("gamepad service started");
+        assert_eq!(first.mode(), GamepadMode::Navi);
+        first.shared.state.lock().unwrap().context.toggle();
+        assert_eq!(first.mode(), GamepadMode::Game);
+
+        // Clean restart in same session with unchanged default keeps Game.
+        first.save_handoff(&session);
+        drop(first);
+        let wake2 = WakePipe::new().unwrap();
+        let mut second =
+            GamepadService::start_with_handoff(&config, wake2.handle(), None, Some(&session))
+                .expect("restarted service");
+        assert_eq!(
+            second.mode(),
+            GamepadMode::Game,
+            "restart with unchanged default must keep live Game mode"
+        );
+
+        // Changing gamepad.mode.default across the restart applies the new default.
+        second.save_handoff(&session);
+        drop(second);
+        let mut changed_default = config.clone();
+        changed_default.mode.default = GamepadMode::Game;
+        // Toggle first to Navi while default=Game, then change default to Navi.
+        let wake3 = WakePipe::new().unwrap();
+        let mut third = GamepadService::start_with_handoff(
+            &changed_default,
+            wake3.handle(),
+            None,
+            Some(&session),
+        )
+        .expect("service with new default");
+        assert_eq!(third.mode(), GamepadMode::Game);
+        third.shared.state.lock().unwrap().context.toggle();
+        assert_eq!(third.mode(), GamepadMode::Navi);
+        third.save_handoff(&session);
+        drop(third);
+
+        // New login (different NIRI_SOCKET) starts in configured default (Game).
+        let other_login = ModeHandoff::at(handoff_path, "niri.200.sock".into());
+        let wake4 = WakePipe::new().unwrap();
+        let fourth = GamepadService::start_with_handoff(
+            &changed_default,
+            wake4.handle(),
+            None,
+            Some(&other_login),
+        )
+        .expect("fresh login service");
+        assert_eq!(
+            fourth.mode(),
+            GamepadMode::Game,
+            "fresh login must start in configured default"
+        );
+        drop(fourth);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// N1 + N2 interaction: restarting while a pad is away preserves the
+    /// remaining disconnect grace (resets at 10 s total, or keeps mode if the
+    /// pad returns before 10 s, or resets immediately if 10 s elapsed during
+    /// the restart).
+    #[test]
+    fn restart_while_pad_is_away_continues_disconnect_grace() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "niri-xmb-pad-away-restart-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let handoff = ModeHandoff::at(dir.join("niri-xmb.pad-mode.json"), "niri.1.sock".into());
+        let pad = DeviceCandidate {
+            node: NodeId {
+                path: PathBuf::from("/dev/input/event0"),
+                dev: "13:64".into(),
+                sysfs: PathBuf::from("/sys/class/input/event0/device"),
+            },
+            display_path: PathBuf::from("/dev/input/by-id/usb-SimPad_0-event-joystick"),
+        };
+        let scan = |present: bool| DiscoverySnapshot {
+            candidates: present.then(|| pad.clone()).into_iter().collect(),
+            ..Default::default()
+        };
+        let connected = HashSet::from([pad.node.clone()]);
+        let none = HashSet::new();
+
+        // Pad is active in non-default mode (Game when default is Navi), then disconnects.
+        let t0 = Instant::now();
+        let mut old_sup = SupervisorState::new();
+        old_sup.reconcile(scan(true), "automatic", &none, &[], t0);
+        old_sup.record_start_result(&pad.node, &pad.display_path, StartOutcome::Started, t0);
+        let lost = t0 + Duration::from_secs(10);
+        let plan = old_sup.reconcile(scan(false), "automatic", &connected, &[], lost);
+        assert!(!old_sup.should_reset_mode(true, plan.desired_empty, true, lost));
+
+        // 4 s into the 10 s grace, daemon restarts (taking 1 s -> 5 s total away).
+        let stop_at = lost + Duration::from_secs(4);
+        let away_at_stop = old_sup.disconnect_away_duration(stop_at);
+        assert_eq!(away_at_stop, Some(Duration::from_secs(4)));
+        handoff.store_at(
+            Outgoing {
+                mode: GamepadMode::Game,
+                default: GamepadMode::Navi,
+                had_pad: old_sup.had_active,
+                away_for: away_at_stop,
+            },
+            100_000,
+        );
+
+        // Case A: pad stays away after restart -> resets after remaining 5 s (10 s total).
+        let restored = handoff
+            .take_at(GamepadMode::Navi, true, 101_000)
+            .expect("within grace");
+        assert_eq!(restored.mode, GamepadMode::Game);
+        assert_eq!(restored.away_for, Some(Duration::from_secs(5)));
+        let restart_t = stop_at + Duration::from_secs(1);
+        let mut new_sup =
+            SupervisorState::from_restart(restored.had_pad, restored.away_for, restart_t);
+        let plan = new_sup.reconcile(scan(false), "automatic", &none, &[], restart_t);
+        assert!(!new_sup.should_reset_mode(true, plan.desired_empty, true, restart_t));
+        let wait = new_sup.next_wait(true, &none, restart_t);
+        assert_eq!(
+            wait,
+            Duration::from_secs(5),
+            "must wake for the remaining 5 s of the 10 s grace"
+        );
+        // 4 s later (9 s total): still not expired.
+        let before_expiry = restart_t + Duration::from_secs(4);
+        let plan = new_sup.reconcile(scan(false), "automatic", &none, &[], before_expiry);
+        assert!(!new_sup.should_reset_mode(true, plan.desired_empty, true, before_expiry));
+        // 5 s later (10 s total): expires and resets to configured default (Navi).
+        let at_expiry = restart_t + wait;
+        let plan = new_sup.reconcile(scan(false), "automatic", &none, &[], at_expiry);
+        assert!(new_sup.should_reset_mode(true, plan.desired_empty, true, at_expiry));
+        let mut ctx = PadContext::new(restored.mode);
+        assert!(ctx.reset_requested_to(GamepadMode::Navi));
+        assert_eq!(ctx.requested, GamepadMode::Navi);
+
+        // Case B: pad returns 3 s after restart (8 s total < 10 s) -> keeps mode.
+        let mut sup_return =
+            SupervisorState::from_restart(true, Some(Duration::from_secs(5)), restart_t);
+        let back = restart_t + Duration::from_secs(3);
+        let plan = sup_return.reconcile(scan(true), "automatic", &none, &[], back);
+        assert!(!sup_return.should_reset_mode(false, plan.desired_empty, true, back));
+        assert_eq!(sup_return.disconnect_away_duration(back), None);
+
+        // Case C: restart lasts past 10 s total away -> handoff expires immediately.
+        handoff.store_at(
+            Outgoing {
+                mode: GamepadMode::Game,
+                default: GamepadMode::Navi,
+                had_pad: true,
+                away_for: Some(Duration::from_secs(4)),
+            },
+            100_000,
+        );
+        assert_eq!(
+            handoff.take_at(GamepadMode::Navi, true, 106_000),
+            None,
+            "10 s total away across restart resets to configured default immediately"
+        );
+
+        // Case D: pad was connected at shutdown and unplugged during restart ->
+        // new supervisor starts the 10 s countdown on its first empty scan.
+        let mut sup_unplugged = SupervisorState::from_restart(true, None, restart_t);
+        let plan = sup_unplugged.reconcile(scan(false), "automatic", &none, &[], restart_t);
+        assert!(!sup_unplugged.should_reset_mode(true, plan.desired_empty, true, restart_t));
+        assert_eq!(
+            sup_unplugged.next_wait(true, &none, restart_t),
+            DISCONNECT_RESET_GRACE
+        );
+        let later = restart_t + DISCONNECT_RESET_GRACE;
+        let plan = sup_unplugged.reconcile(scan(false), "automatic", &none, &[], later);
+        assert!(sup_unplugged.should_reset_mode(true, plan.desired_empty, true, later));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

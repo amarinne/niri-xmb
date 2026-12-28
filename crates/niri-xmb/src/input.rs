@@ -173,7 +173,10 @@ impl DaemonCore {
                                 ));
                             }
                         }
-                        HitTarget::Workspace { workspace_id, .. } => {
+                        // A panel row's empty part is a `Canvas` zone over the
+                        // row's `Workspace` zone; a press on either focuses it.
+                        HitTarget::Workspace { workspace_id, .. }
+                        | HitTarget::Canvas { workspace_id, .. } => {
                             let submitted = submit_niri_command(
                                 niri_tx,
                                 NiriCommand::FocusWorkspace(workspace_id),
@@ -190,7 +193,7 @@ impl DaemonCore {
                                 self.close_popup(surfaces, renderer)?;
                             }
                         }
-                        HitTarget::WorkspaceInsert { .. } | HitTarget::Canvas { .. } => {}
+                        HitTarget::WorkspaceInsert { .. } => {}
                         HitTarget::Panel => {
                             let can_move = self.panel.mode() == PopupMode::Manual
                                 && config.behavior.border_drag

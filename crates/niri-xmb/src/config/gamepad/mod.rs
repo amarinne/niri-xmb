@@ -363,7 +363,7 @@ pub struct GamepadModeConfig {
     pub toggle: Vec<String>,
     /// Grab the device while navi is active so games do not receive nav input.
     pub grab_in_navi: bool,
-    /// Return to game mode when the last controller disconnects.
+    /// Return to the configured default mode when the last controller disconnects.
     pub reset_on_disconnect: bool,
 }
 

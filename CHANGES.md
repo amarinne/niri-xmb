@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep the active gamepad mode across a daemon restart (including Config Studio Hot Save) when `gamepad.mode.default` is unchanged; fresh logins, reboots, and explicit default-mode changes start in `gamepad.mode.default`.
+- Change `gamepad.mode.reset_on_disconnect` to return to `gamepad.mode.default` instead of always Game, and keep counting the ten-second disconnect grace across a daemon restart.
+- Change Config Studio single-instance launch to focus an existing responsive window that holds unsaved edits instead of replacing it, while keeping clean takeover and hung-window replacement.
+- Change clicking an empty part of a workspace row in the panel (and Config Studio's live preview) to focus that workspace, move selection to it, and honor `behavior.close_on_workspace_click`.
 - Fix a drop from the panel moving focus back to the window that was focused when the panel opened, after you had navigated or clicked somewhere else in it.
 - Fix a brief controller disconnect ending Navi mode. `reset_on_disconnect` now waits until every controller has been gone for ten seconds.
 - Fix a peek overlay staying on screen when it moved to another display while the pointer was resting on it.
