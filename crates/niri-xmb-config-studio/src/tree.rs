@@ -71,7 +71,7 @@ impl StudioApp {
             }
             Section::Tartarus => {
                 if let Some(tab) = crate::peripherals::TartarusTab::ALL.get(page) {
-                    self.peripherals.tab = *tab;
+                    self.peripherals.set_tab(*tab);
                 }
             }
             Section::Bars | Section::Keyboard | Section::FlyDigi => {}

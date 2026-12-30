@@ -63,7 +63,6 @@ pub struct ControlSpec {
     pub badge_dy: f32,
     pub ring_r: f32,
     pub prefix: &'static str,
-    pub studio_prefix: &'static str,
     pub factory_default: &'static str,
 }
 
@@ -84,7 +83,6 @@ const fn key_spec(
         badge_dy: 15.0,
         ring_r: 33.0,
         prefix: "",
-        studio_prefix: "",
         factory_default,
     }
 }
@@ -126,7 +124,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 25.0,
         ring_r: 36.0,
         prefix: "",
-        studio_prefix: "",
         factory_default: "SPACE",
     },
     // Scroll wheel (top / middle / bottom)
@@ -141,7 +138,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 20.0,
         prefix: "\u{2191}",
-        studio_prefix: "U:",
         factory_default: "Scroll \u{2191}",
     },
     ControlSpec {
@@ -155,7 +151,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 20.0,
         prefix: "\u{25cf}",
-        studio_prefix: "*",
         factory_default: "BTN MIDDLE",
     },
     ControlSpec {
@@ -169,7 +164,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 20.0,
         prefix: "\u{2193}",
-        studio_prefix: "D:",
         factory_default: "Scroll \u{2193}",
     },
     // Thumb oval button above D-pad
@@ -184,7 +178,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 24.0,
         prefix: "",
-        studio_prefix: "",
         factory_default: "LEFTALT",
     },
     // 4-way D-pad
@@ -199,7 +192,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 19.0,
         prefix: "\u{2191}",
-        studio_prefix: "U:",
         factory_default: "UP",
     },
     ControlSpec {
@@ -213,7 +205,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 19.0,
         prefix: "\u{2192}",
-        studio_prefix: "R:",
         factory_default: "RIGHT",
     },
     ControlSpec {
@@ -227,7 +218,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 19.0,
         prefix: "\u{2193}",
-        studio_prefix: "D:",
         factory_default: "DOWN",
     },
     ControlSpec {
@@ -241,7 +231,6 @@ pub const TARTARUS_CONTROLS: [ControlSpec; 28] = [
         badge_dy: 0.0,
         ring_r: 19.0,
         prefix: "\u{2190}",
-        studio_prefix: "L:",
         factory_default: "LEFT",
     },
 ];

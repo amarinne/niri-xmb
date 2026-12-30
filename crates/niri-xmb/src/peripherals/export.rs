@@ -287,7 +287,7 @@ pub fn render_original_fallback_base() -> Pixmap {
     let wing = RectBox {
         x: 454.0,
         y: 238.0,
-        w: 162.0,
+        w: 164.0,
         h: 388.0,
         r: 24.0,
     };
@@ -316,13 +316,13 @@ pub fn render_original_fallback_base() -> Pixmap {
     fill_rounded_rect(&mut pix, wheel, rgba(16, 20, 26, 255));
     stroke_rounded_rect(&mut pix, wheel, 1.5, rgba(64, 78, 96, 255));
 
-    // Keycap wells (01..20) sized to contain pills and selection halos cleanly
+    // Keycap wells (01..20) sized to contain pills cleanly without adjacent-column overlap
     for c in &TARTARUS_CONTROLS {
         if c.group != ControlGroup::Key {
             continue;
         }
-        let kw = if c.name == "20" { 88.0 } else { 70.0 };
-        let kh = if c.name == "20" { 78.0 } else { 62.0 };
+        let kw = if c.name == "20" { 88.0 } else { 65.0 };
+        let kh = if c.name == "20" { 78.0 } else { 60.0 };
         let cap = RectBox {
             x: c.x - kw * 0.5,
             y: c.y - kh * 0.43,
@@ -335,32 +335,33 @@ pub fn render_original_fallback_base() -> Pixmap {
         draw_centered_text(&mut pix, c.x, c.y - 11.0, c.name, 12.0, (142, 158, 178));
     }
 
-    // Thumb oval button base (pill well containing the 64x24 badge)
-    if let Some(thumb) = control_by_name("Thumb") {
-        let thumb_well = RectBox {
-            x: thumb.x - 38.0,
-            y: thumb.y - 18.0,
-            w: 76.0,
-            h: 36.0,
-            r: 14.0,
-        };
-        fill_rounded_rect(&mut pix, thumb_well, rgba(34, 42, 54, 255));
-        stroke_rounded_rect(&mut pix, thumb_well, 1.5, rgba(68, 82, 102, 255));
-    }
-
-    // D-pad housing circle (contains all 4 directional pills cleanly)
+    // D-pad housing recess (disjoint below Thumb well and containing all 4 directional pills)
     if let (Some(up), Some(left)) = (
         control_by_name("Pad \u{2191}"),
         control_by_name("Pad \u{2190}"),
     ) {
-        draw_circle(
-            &mut pix,
-            up.x,
-            left.y,
-            66.0,
-            Some(rgba(20, 26, 34, 255)),
-            Some((1.5, rgba(58, 72, 90, 255))),
-        );
+        let dpad = RectBox {
+            x: up.x - 67.0,
+            y: left.y - 47.5,
+            w: 134.0,
+            h: 98.0,
+            r: 24.0,
+        };
+        fill_rounded_rect(&mut pix, dpad, rgba(20, 26, 34, 255));
+        stroke_rounded_rect(&mut pix, dpad, 1.5, rgba(58, 72, 90, 255));
+    }
+
+    // Thumb oval button base (strictly disjoint above D-pad recess)
+    if let Some(thumb) = control_by_name("Thumb") {
+        let thumb_well = RectBox {
+            x: thumb.x - 35.0,
+            y: thumb.y - 15.5,
+            w: 70.0,
+            h: 31.0,
+            r: 10.0,
+        };
+        fill_rounded_rect(&mut pix, thumb_well, rgba(34, 42, 54, 255));
+        stroke_rounded_rect(&mut pix, thumb_well, 1.5, rgba(68, 82, 102, 255));
     }
 
     pix

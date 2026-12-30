@@ -154,7 +154,7 @@ impl StudioApp {
             {
                 self.focus.sync(page_id(self.section.index(), index));
             }
-            self.peripherals.tab = tab;
+            self.peripherals.set_tab(tab);
         }
         rect
     }
@@ -576,6 +576,7 @@ impl StudioApp {
                 egui::TextEdit::singleline(&mut self.peripherals.tartarus_draft)
                     .id(egui::Id::new("tartarus-binding-input")),
             );
+            crate::focus::mark_local_text(ui, edit.id);
             self.note_content(&edit);
             if edit.gained_focus() && self.peripherals.tartarus_recording {
                 self.peripherals.tartarus_recording = false;
@@ -617,12 +618,12 @@ impl StudioApp {
                     ui.ctx().memory_mut(|m| {
                         m.surrender_focus(egui::Id::new("tartarus-binding-input"));
                     });
-                    self.peripherals
-                        .post_tartarus_notice("Press Key or Combo (Esc Cancels)");
                 }
             }
 
-            let save_btn = ui.add(
+            let save_enabled = self.peripherals.tartarus_input_feedback.is_empty();
+            let save_btn = ui.add_enabled(
+                save_enabled,
                 egui::Button::new(RichText::new("Save").size(10.5).strong())
                     .fill(TARTARUS_APPLY_BG)
                     .min_size(Vec2::new(56.0, ctrl_h)),
@@ -651,7 +652,9 @@ impl StudioApp {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
                 for &(lbl, val) in row {
-                    let btn = ui.add(
+                    let enabled = val != "__RESET__" || is_remapped;
+                    let btn = ui.add_enabled(
+                        enabled,
                         egui::Button::new(RichText::new(lbl).size(9.5))
                             .min_size(Vec2::new(0.0, q_h)),
                     );
@@ -685,6 +688,8 @@ impl StudioApp {
                 let display =
                     control_by_name(active_ctl).map_or(active_ctl.as_str(), |c| c.display_name);
                 format!("{verb} {display}")
+            } else if self.peripherals.tartarus_recording {
+                "Press Key or Combo (Esc Cancels)".to_string()
             } else if let Some(notice) = self.peripherals.active_tartarus_notice() {
                 notice.to_string()
             } else {

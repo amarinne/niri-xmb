@@ -387,7 +387,7 @@ struct StudioApp {
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
     flydigi: flydigi::Page,
-    /// Razer Tartarus Pro and Logitech B100 foot pedal state under Controller › Buttons.
+    /// Razer Tartarus Pro and Logitech B100 foot pedal state in the `Tartarus` section.
     pub(crate) peripherals: peripherals::PeripheralsState,
     /// Navigation tree and focus path, driven by the eight verbs.
     focus: focus::FocusEngine,
@@ -1920,7 +1920,7 @@ impl eframe::App for StudioApp {
         self.sync_model_changes(
             pointer_down || focused_model_text.is_some() || self.field_edit.is_some(),
         );
-        let (undo, redo, save) = if self.has_modal_overlay() {
+        let (undo, redo, save) = if self.has_modal_overlay() || self.peripherals.is_recording() {
             (false, false, false)
         } else {
             ctx.input_mut(|input| {

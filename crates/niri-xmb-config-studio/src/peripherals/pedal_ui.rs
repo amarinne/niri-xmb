@@ -264,7 +264,8 @@ impl StudioApp {
                 self.peripherals.pedal_recording = false;
                 self.peripherals.apply_pedal_binding(spec.id, "NONE");
             }
-            let reset_btn = ui.add(
+            let reset_btn = ui.add_enabled(
+                eff != spec.default_binding,
                 egui::Button::new(RichText::new("Reset").size(10.5)).min_size(Vec2::new(0.0, 24.0)),
             );
             self.note_content(&reset_btn);
@@ -286,6 +287,7 @@ impl StudioApp {
                 egui::TextEdit::singleline(&mut self.peripherals.pedal_draft)
                     .id(egui::Id::new("pedal-binding-input")),
             );
+            crate::focus::mark_local_text(ui, edit.id);
             self.note_content(&edit);
             if edit.gained_focus() && self.peripherals.pedal_recording {
                 self.peripherals.pedal_recording = false;
@@ -323,12 +325,12 @@ impl StudioApp {
                     ui.ctx().memory_mut(|m| {
                         m.surrender_focus(egui::Id::new("pedal-binding-input"));
                     });
-                    self.peripherals
-                        .post_pedal_notice("Press Key or Combo (Esc Cancels)");
                 }
             }
 
-            let save_btn = ui.add(
+            let save_enabled = self.peripherals.pedal_input_feedback.is_empty();
+            let save_btn = ui.add_enabled(
+                save_enabled,
                 egui::Button::new(RichText::new("Save").size(10.5).strong())
                     .fill(TARTARUS_APPLY_BG)
                     .min_size(Vec2::new(56.0, 24.0)),
@@ -373,7 +375,9 @@ impl StudioApp {
         let resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let assigned = self.peripherals.pedal.active_count();
-            let summary = if let Some(notice) = self.peripherals.active_pedal_notice() {
+            let summary = if self.peripherals.pedal_recording {
+                "Press Key or Combo (Esc Cancels)".to_string()
+            } else if let Some(notice) = self.peripherals.active_pedal_notice() {
                 notice.to_string()
             } else if assigned == 0 {
                 "No Pedals Assigned".to_string()

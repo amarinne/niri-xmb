@@ -170,6 +170,18 @@ impl Drop for PeripheralsState {
 }
 
 impl PeripheralsState {
+    pub(crate) fn is_recording(&self) -> bool {
+        self.tartarus_recording || self.pedal_recording
+    }
+
+    pub(crate) fn set_tab(&mut self, tab: TartarusTab) {
+        if self.tab != tab {
+            self.tartarus_recording = false;
+            self.pedal_recording = false;
+            self.tab = tab;
+        }
+    }
+
     pub(crate) fn suppress_nav_for_frame(&mut self) {
         self.nav_suppressed = true;
     }

@@ -220,4 +220,36 @@ fn record_and_scan_consume_escape_without_opening_menu_and_errors_target_input()
             .tartarus_action_feedback
             .is_none()
     );
+
+    // Ctrl+Z and Ctrl+S during Record must be captured as bindings rather than
+    // stolen by Studio's global Undo / Save shortcuts.
+    harness.state_mut().peripherals.select_control("08");
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness.step();
+    harness.key_press_modifiers(eframe::egui::Modifiers::CTRL, eframe::egui::Key::Z);
+    harness.step();
+    assert!(!harness.state().peripherals.tartarus_recording);
+    assert_eq!(
+        harness.state().peripherals.tartarus_effective("08"),
+        "LEFTCTRL + Z"
+    );
+
+    harness.state_mut().peripherals.select_control("09");
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness.step();
+    harness.key_press_modifiers(eframe::egui::Modifiers::CTRL, eframe::egui::Key::S);
+    harness.step();
+    assert!(!harness.state().peripherals.tartarus_recording);
+    assert_eq!(
+        harness.state().peripherals.tartarus_effective("09"),
+        "LEFTCTRL + S"
+    );
+
+    // Switching tabs cancels any active recording cleanly.
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness
+        .state_mut()
+        .peripherals
+        .set_tab(TartarusTab::FootPedal);
+    assert!(!harness.state().peripherals.tartarus_recording);
 }
