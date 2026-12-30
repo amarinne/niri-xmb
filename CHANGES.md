@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.5.0 (2026-12-30)
 
 - Keep the active gamepad mode across a daemon restart (including Config Studio Hot Save) when `gamepad.mode.default` is unchanged; fresh logins, reboots, and explicit default-mode changes start in `gamepad.mode.default`.
 - Change `gamepad.mode.reset_on_disconnect` to return to `gamepad.mode.default` instead of always Game, and keep counting the ten-second disconnect grace across a daemon restart.
