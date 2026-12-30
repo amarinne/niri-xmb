@@ -115,9 +115,9 @@ impl StudioApp {
     fn tartarus_tab_button(&mut self, ui: &mut Ui, tab: TartarusTab) -> Rect {
         let is_selected = self.peripherals.tab == tab;
         let color = if is_selected { TEXT_BRIGHT } else { TEXT_DIM };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(tab.label().to_string(), FontId::proportional(11.5), color);
+        let galley =
+            ui.painter()
+                .layout_no_wrap(tab.label().to_string(), FontId::proportional(11.5), color);
         let size = Vec2::new(galley.size().x + 38.0, 22.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let stroke = if is_selected {

@@ -263,7 +263,10 @@ fn ux_tab_strip_and_chrome_stay_put() {
         for (section, tabs) in [
             (Section::Controller, ControllerTab::ALL.len()),
             (Section::Popup, PopupTab::ALL.len()),
-            (Section::Tartarus, crate::peripherals::TartarusTab::ALL.len()),
+            (
+                Section::Tartarus,
+                crate::peripherals::TartarusTab::ALL.len(),
+            ),
         ] {
             let mut first: Option<(String, Rects)> = None;
             for tab in 0..tabs {
