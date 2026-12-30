@@ -95,6 +95,16 @@ enum Command {
         #[command(subcommand)]
         action: crate::flydigi::cli::ControllerCommand,
     },
+    /// Inspect, map, export, and remap the Razer Tartarus Pro (1532:0244).
+    Tartarus {
+        #[command(subcommand)]
+        action: niri_xmb::peripherals::cli::TartarusCommand,
+    },
+    /// Configure and remap the Logitech B100 (046d:c077) foot pedal.
+    Pedal {
+        #[command(subcommand)]
+        action: niri_xmb::peripherals::cli::PedalCommand,
+    },
     /// Print the current workspace and window snapshot as JSON.
     Snapshot {
         #[arg(long)]
@@ -308,6 +318,8 @@ pub fn run() -> Result<()> {
         Command::Controller { action } => {
             crate::flydigi::cli::run(crate::flydigi::cli::ControllerArgs { command: action })
         }
+        Command::Tartarus { action } => niri_xmb::peripherals::cli::run_tartarus(action),
+        Command::Pedal { action } => niri_xmb::peripherals::cli::run_pedal(action),
     }
 }
 

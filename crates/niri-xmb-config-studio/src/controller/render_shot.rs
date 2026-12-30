@@ -438,6 +438,148 @@ fn render_studio_png() {
         if let Ok(kind) = std::env::var("SHOT_COMBO") {
             app.buttons.open_dock_combo(&kind);
         }
+        if let Ok(dev) = std::env::var("SHOT_BUTTONS_DEVICE") {
+            use crate::peripherals::{ButtonsDevice, MonitorSnapshot};
+            use niri_xmb::peripherals::model::{PedalConfig, factory_defaults_map, parse_binding};
+            use niri_xmb::peripherals::worker::RemapStatus;
+            use std::collections::BTreeMap;
+
+            let scan = factory_defaults_map();
+            let mut demo_overrides = BTreeMap::new();
+            demo_overrides.insert("01".into(), parse_binding("Ctrl+C").unwrap().canonical);
+            demo_overrides.insert("08".into(), parse_binding("UP").unwrap().canonical);
+            demo_overrides.insert("11".into(), parse_binding("NONE").unwrap().canonical);
+            demo_overrides.insert("15".into(), parse_binding("BTN_SIDE").unwrap().canonical);
+            demo_overrides.insert("20".into(), parse_binding("ENTER").unwrap().canonical);
+            demo_overrides.insert(
+                "Wheel \u{2191}".into(),
+                parse_binding("VOLUMEUP").unwrap().canonical,
+            );
+            demo_overrides.insert(
+                "Wheel click".into(),
+                parse_binding("MUTE").unwrap().canonical,
+            );
+            demo_overrides.insert(
+                "Thumb".into(),
+                parse_binding("Ctrl+Shift+T").unwrap().canonical,
+            );
+
+            let mut pedal_cfg = PedalConfig::default();
+            pedal_cfg
+                .switches
+                .insert("pedal_1".into(), "MIC PTT".into());
+            pedal_cfg
+                .switches
+                .insert("pedal_2".into(), "MIC MUTE".into());
+            pedal_cfg
+                .switches
+                .insert("pedal_3".into(), parse_binding("F13").unwrap().canonical);
+
+            match dev.as_str() {
+                "tartarus" => {
+                    let mut live_overrides = BTreeMap::new();
+                    live_overrides.insert("20".into(), "ENTER".into());
+                    app.peripherals.device = ButtonsDevice::TartarusPro;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        live_overrides,
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            tartarus_connected: true,
+                            tartarus_remap: RemapStatus {
+                                active: true,
+                                pid: Some(4242),
+                                owner: Some("niri-xmb".into()),
+                                overrides: 1,
+                                ..RemapStatus::default()
+                            },
+                            ..MonitorSnapshot::default()
+                        },
+                        true,
+                    );
+                    app.peripherals.select_control("20");
+                }
+                "tartarus-edited" => {
+                    app.peripherals.device = ButtonsDevice::TartarusPro;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        demo_overrides,
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            tartarus_connected: true,
+                            tartarus_remap: RemapStatus::default(),
+                            ..MonitorSnapshot::default()
+                        },
+                        true,
+                    );
+                    app.peripherals.select_control("Thumb");
+                }
+                "tartarus-scan" => {
+                    app.peripherals.device = ButtonsDevice::TartarusPro;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        BTreeMap::new(),
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            tartarus_connected: true,
+                            ..MonitorSnapshot::default()
+                        },
+                        true,
+                    );
+                    app.peripherals.start_or_stop_scan();
+                }
+                "tartarus-fallback" => {
+                    app.peripherals.device = ButtonsDevice::TartarusPro;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        demo_overrides,
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            tartarus_connected: false,
+                            ..MonitorSnapshot::default()
+                        },
+                        false,
+                    );
+                    app.peripherals.select_control("08");
+                }
+                "pedal" => {
+                    app.peripherals.device = ButtonsDevice::FootPedal;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        BTreeMap::new(),
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            pedal_connected: false,
+                            ..MonitorSnapshot::default()
+                        },
+                        false,
+                    );
+                    app.peripherals.select_pedal("pedal_1");
+                }
+                "pedal-active" => {
+                    app.peripherals.device = ButtonsDevice::FootPedal;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        BTreeMap::new(),
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            pedal_connected: true,
+                            pedal_remap: RemapStatus {
+                                active: true,
+                                pid: Some(5151),
+                                owner: Some("niri-xmb".into()),
+                                overrides: 3,
+                                ..RemapStatus::default()
+                            },
+                            ..MonitorSnapshot::default()
+                        },
+                        false,
+                    );
+                    app.peripherals.select_pedal("pedal_2");
+                }
+                _ => {}
+            }
+        }
     }
     if let Ok(collapsed) = std::env::var("SHOT_COLLAPSE") {
         for id in collapsed

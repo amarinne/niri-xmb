@@ -3,12 +3,53 @@
 use super::*;
 
 impl StudioApp {
+    /// Compact device selector at the top of `Controller › Buttons` so Gamepad,
+    /// Razer Tartarus Pro, and Logitech B100 Foot Pedal all share the single
+    /// input-binding owner page.
+    pub(crate) fn buttons_device_strip(&mut self, ui: &mut Ui) {
+        let group = open_group(ui, "buttons-device", "Input Device", false);
+        let resp = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for dev in crate::peripherals::ButtonsDevice::ALL {
+                let active = self.peripherals.device == dev;
+                let btn = chip_button(ui, dev.label(), active);
+                self.note_content(&btn);
+                record_pick_rect(
+                    ui.ctx(),
+                    match dev {
+                        crate::peripherals::ButtonsDevice::Gamepad => "device:gamepad",
+                        crate::peripherals::ButtonsDevice::TartarusPro => "device:tartarus",
+                        crate::peripherals::ButtonsDevice::FootPedal => "device:pedal",
+                    },
+                    btn.rect,
+                );
+                if btn.clicked() && self.peripherals.device != dev {
+                    self.peripherals.device = dev;
+                }
+            }
+        });
+        close_group(ui, group, resp.response.rect);
+    }
+
     /// The Buttons tab body. It replaces the old stage-plus-cards layout: the
     /// drawing, the situation switch, one docked editor, and the press-together
     /// row share one card. Nothing floats above the drawing.
     pub(crate) fn buttons_page(&mut self, ui: &mut Ui, live: &GamepadLiveView) {
         begin_page_rects(ui.ctx());
         begin_hover_frame(ui.ctx());
+        self.buttons_device_strip(ui);
+        ui.add_space(6.0);
+        match self.peripherals.device {
+            crate::peripherals::ButtonsDevice::TartarusPro => {
+                self.tartarus_buttons_page(ui);
+                return;
+            }
+            crate::peripherals::ButtonsDevice::FootPedal => {
+                self.foot_pedal_buttons_page(ui);
+                return;
+            }
+            crate::peripherals::ButtonsDevice::Gamepad => {}
+        }
         self.tick_trash_overlay(ui);
         self.tick_stick_menu(ui);
         self.buttons.callout_rects.clear();

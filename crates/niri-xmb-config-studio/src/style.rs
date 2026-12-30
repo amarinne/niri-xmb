@@ -58,6 +58,22 @@ pub(crate) const MOUSE_GLYPH: Color32 = Color32::from_rgb(130, 145, 168);
 pub(crate) const CURVE_DEADZONE: Color32 = Color32::from_rgb(120, 200, 255);
 pub(crate) const CURVE_BAND: Color32 = Color32::from_rgb(255, 205, 120);
 pub(crate) const LIVE_MARKER: Color32 = Color32::from_rgb(236, 72, 153);
+pub(crate) const TARTARUS_MINT: Color32 = Color32::from_rgb(98, 244, 209);
+pub(crate) const TARTARUS_PILL_BG: Color32 = Color32::from_rgb(16, 22, 29);
+pub(crate) const TARTARUS_MINT_BORDER: Color32 = Color32::from_rgb(36, 59, 59);
+pub(crate) const TARTARUS_AMBER: Color32 = Color32::from_rgb(255, 184, 77);
+pub(crate) const TARTARUS_AMBER_BG: Color32 = Color32::from_rgb(43, 32, 14);
+pub(crate) const TARTARUS_AMBER_BORDER: Color32 = Color32::from_rgb(212, 136, 30);
+pub(crate) const TARTARUS_OFF: Color32 = Color32::from_rgb(138, 150, 164);
+pub(crate) const TARTARUS_OFF_BG: Color32 = Color32::from_rgb(25, 30, 36);
+pub(crate) const TARTARUS_OFF_BORDER: Color32 = Color32::from_rgb(61, 72, 84);
+pub(crate) const TARTARUS_ACTIVE_BG: Color32 = Color32::from_rgb(18, 53, 38);
+pub(crate) const TARTARUS_SCAN_ROW_BG: Color32 = Color32::from_rgb(26, 59, 52);
+pub(crate) const TARTARUS_DANGER_BG: Color32 = Color32::from_rgb(122, 44, 40);
+pub(crate) const TARTARUS_APPLY_BG: Color32 = Color32::from_rgb(32, 97, 79);
+pub(crate) const TARTARUS_CROSS: Color32 = Color32::from_rgb(36, 51, 64);
+pub(crate) const TARTARUS_CROSS_HUB: Color32 = Color32::from_rgb(26, 38, 48);
+pub(crate) const TARTARUS_CROSS_RING: Color32 = Color32::from_rgb(68, 96, 114);
 /// Link family accents: primary blue, purple, amber, teal, slate.
 pub(crate) const LINK_PALETTE: [Color32; 5] = [
     ACCENT,

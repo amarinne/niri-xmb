@@ -26,6 +26,7 @@ mod layout_scale;
 mod live;
 mod model;
 mod osk;
+mod peripherals;
 mod prefs;
 mod preview;
 mod sections;
@@ -382,6 +383,8 @@ struct StudioApp {
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
     flydigi: flydigi::Page,
+    /// Razer Tartarus Pro and Logitech B100 foot pedal state under Controller › Buttons.
+    pub(crate) peripherals: peripherals::PeripheralsState,
     /// Navigation tree and focus path, driven by the eight verbs.
     focus: focus::FocusEngine,
     /// Whether an egui-native widget held focus after the content build, so
@@ -506,6 +509,7 @@ impl StudioApp {
             selected: Template::Xbox.default_control(),
             controller_tab: ControllerTab::Bindings,
             buttons: bindings::PageState::default(),
+            peripherals: peripherals::PeripheralsState::default(),
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
