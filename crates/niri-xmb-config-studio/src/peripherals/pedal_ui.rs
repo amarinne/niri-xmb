@@ -41,8 +41,8 @@ impl StudioApp {
 
         let snap = self.peripherals.snapshot();
 
-        // Header row: device identity + USB status + remap state.
-        ui.horizontal_wrapped(|ui| {
+        // Single top toolbar row: device title + status pills on left, device switcher on right.
+        self.buttons_device_strip(ui, |ui| {
             ui.label(
                 RichText::new("Logitech B100 Foot Pedal")
                     .size(14.0)

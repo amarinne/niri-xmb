@@ -84,8 +84,6 @@ impl StudioApp {
             let margin = frame.inner_margin.sum().x;
             frame.show(ui, |ui| {
                 ui.set_width((width - margin).max(0.0));
-                self.buttons_device_strip(ui);
-                ui.add_space(6.0);
                 match self.peripherals.device {
                     crate::peripherals::ButtonsDevice::TartarusPro => {
                         self.tartarus_buttons_page(ui);

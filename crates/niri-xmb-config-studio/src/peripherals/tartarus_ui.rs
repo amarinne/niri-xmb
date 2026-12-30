@@ -51,11 +51,33 @@ impl StudioApp {
         let avail_w = ui.available_width();
         let compact_height = ui.ctx().screen_rect().height() < 760.0;
 
+        self.buttons_device_strip(ui, |ui| {
+            ui.label(
+                RichText::new("Tartarus Pro")
+                    .size(14.0)
+                    .strong()
+                    .color(TEXT),
+            );
+            let (conn_label, conn_col) = if snap.tartarus_connected {
+                ("Connected", OK)
+            } else {
+                ("Offline", TEXT_MUTED)
+            };
+            paint_status_pill(ui, conn_label, FIELD_BG, conn_col, BORDER);
+            let (remap_label, remap_bg, remap_fg, remap_bd) = if snap.tartarus_remap.active {
+                ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
+            } else {
+                ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
+            };
+            paint_status_pill(ui, remap_label, remap_bg, remap_fg, remap_bd);
+        });
+        ui.add_space(if compact_height { 4.0 } else { 8.0 });
+
         if avail_w >= 860.0 {
             let gap = 14.0;
             let canvas_w = ((avail_w - gap) * 0.46).clamp(320.0, 540.0);
             let right_w = (avail_w - canvas_w - gap).max(340.0);
-            let max_canvas_h = if compact_height { 450.0 } else { 620.0 };
+            let max_canvas_h = if compact_height { 410.0 } else { 620.0 };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
@@ -73,7 +95,7 @@ impl StudioApp {
                     |ui| {
                         ui.set_width(right_w);
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        self.tartarus_right_pane(ui, &snap, compact_height);
+                        self.tartarus_right_pane(ui, compact_height);
                     },
                 );
             });
@@ -81,11 +103,11 @@ impl StudioApp {
             let canvas_w = avail_w.min(440.0);
             self.tartarus_visual_canvas(ui, canvas_w, 400.0);
             ui.add_space(6.0);
-            self.tartarus_right_pane(ui, &snap, compact_height);
+            self.tartarus_right_pane(ui, compact_height);
         }
 
         ui.add_space(if compact_height { 4.0 } else { 8.0 });
-        self.tartarus_footer_bar(ui, &snap);
+        self.tartarus_footer_bar(ui, &snap, compact_height);
     }
 
     fn handle_tartarus_recording_keys(&mut self, ctx: &egui::Context) {
@@ -292,34 +314,9 @@ impl StudioApp {
         }
     }
 
-    fn tartarus_right_pane(&mut self, ui: &mut Ui, snap: &MonitorSnapshot, compact: bool) {
-        // Header row: device title + connection + live remap badge.
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Tartarus Pro")
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            let (conn_label, conn_col) = if snap.tartarus_connected {
-                ("Connected", OK)
-            } else {
-                ("Offline", TEXT_MUTED)
-            };
-            paint_status_pill(ui, conn_label, FIELD_BG, conn_col, BORDER);
-
-            let (remap_label, remap_bg, remap_fg, remap_bd) = if snap.tartarus_remap.active {
-                ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
-            } else {
-                ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
-            };
-            paint_status_pill(ui, remap_label, remap_bg, remap_fg, remap_bd);
-        });
-
-        ui.add_space(if compact { 4.0 } else { 6.0 });
-
+    fn tartarus_right_pane(&mut self, ui: &mut Ui, compact: bool) {
         // 2-column 28-control list (14 rows x 2 cols), tightened so 900x600 fits cleanly.
-        let row_h = if compact { 17.5 } else { 20.0 };
+        let row_h = if compact { 16.5 } else { 20.0 };
         let grid_group = open_group(ui, "tartarus-controls", "Controls", false);
         let grid_resp = ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = if compact { 1.5 } else { 2.0 };
@@ -346,7 +343,7 @@ impl StudioApp {
             .fill(CARD)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(if compact { 7 } else { 10 }));
+            .inner_margin(egui::Margin::same(if compact { 6 } else { 10 }));
         let insp_resp = insp_frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.tartarus_inspector_body(ui, compact);
@@ -578,13 +575,13 @@ impl StudioApp {
         }
     }
 
-    fn tartarus_footer_bar(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
+    fn tartarus_footer_bar(&mut self, ui: &mut Ui, snap: &MonitorSnapshot, compact: bool) {
         let group = open_group(ui, "tartarus-actions", "Actions", false);
         let frame = egui::Frame::new()
             .fill(FIELD_BG)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(6.0)
-            .inner_margin(egui::Margin::symmetric(10, 6));
+            .inner_margin(egui::Margin::symmetric(10, if compact { 4 } else { 6 }));
         let resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let summary = if let Some(active_ctl) = &self.peripherals.scan_active_control {

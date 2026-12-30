@@ -6,32 +6,40 @@ impl StudioApp {
     /// Compact device selector at the top of `Controller › Buttons` so Gamepad,
     /// Razer Tartarus Pro, and Logitech B100 Foot Pedal all share the single
     /// input-binding owner page.
-    pub(crate) fn buttons_device_strip(&mut self, ui: &mut Ui) {
+    pub(crate) fn buttons_device_strip(
+        &mut self,
+        ui: &mut Ui,
+        left_header: impl FnOnce(&mut Ui),
+    ) {
         let group = open_group(ui, "buttons-device", "Input Device", false);
         let width = ui.available_width();
         let resp = ui.allocate_ui_with_layout(
             Vec2::new(width, TOOLBAR_HEIGHT),
-            Layout::right_to_left(Align::Center),
+            Layout::left_to_right(Align::Center),
             |ui| {
                 ui.set_min_size(Vec2::new(width, TOOLBAR_HEIGHT));
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for dev in crate::peripherals::ButtonsDevice::ALL.into_iter().rev() {
-                    let active = self.peripherals.device == dev;
-                    let btn = chip_button(ui, dev.label(), active);
-                    self.note_content(&btn);
-                    record_pick_rect(
-                        ui.ctx(),
-                        match dev {
-                            crate::peripherals::ButtonsDevice::Gamepad => "device:gamepad",
-                            crate::peripherals::ButtonsDevice::TartarusPro => "device:tartarus",
-                            crate::peripherals::ButtonsDevice::FootPedal => "device:pedal",
-                        },
-                        btn.rect,
-                    );
-                    if btn.clicked() && self.peripherals.device != dev {
-                        self.peripherals.device = dev;
+                left_header(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for dev in crate::peripherals::ButtonsDevice::ALL.into_iter().rev() {
+                        let active = self.peripherals.device == dev;
+                        let btn = chip_button(ui, dev.label(), active);
+                        self.note_content(&btn);
+                        record_pick_rect(
+                            ui.ctx(),
+                            match dev {
+                                crate::peripherals::ButtonsDevice::Gamepad => "device:gamepad",
+                                crate::peripherals::ButtonsDevice::TartarusPro => "device:tartarus",
+                                crate::peripherals::ButtonsDevice::FootPedal => "device:pedal",
+                            },
+                            btn.rect,
+                        );
+                        if btn.clicked() && self.peripherals.device != dev {
+                            self.peripherals.device = dev;
+                        }
                     }
-                }
+                });
             },
         );
         close_group(ui, group, resp.response.rect);
@@ -45,14 +53,10 @@ impl StudioApp {
         begin_hover_frame(ui.ctx());
         match self.peripherals.device {
             crate::peripherals::ButtonsDevice::TartarusPro => {
-                self.buttons_device_strip(ui);
-                ui.add_space(6.0);
                 self.tartarus_buttons_page(ui);
                 return;
             }
             crate::peripherals::ButtonsDevice::FootPedal => {
-                self.buttons_device_strip(ui);
-                ui.add_space(6.0);
                 self.foot_pedal_buttons_page(ui);
                 return;
             }
