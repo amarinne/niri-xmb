@@ -612,6 +612,7 @@ impl StudioApp {
     /// The next frame derives validation and link targets from the current model.
     pub(crate) fn invalidate_transient_ui(&mut self) {
         self.source_prompt = None;
+        self.peripherals.cancel_transient_modes();
         self.invalidate_validation_cache();
         self.selected_point = None;
         self.ui_epoch = self.ui_epoch.wrapping_add(1);
@@ -637,6 +638,10 @@ impl StudioApp {
 
     pub(crate) fn is_busy(&self) -> bool {
         self.save_in_flight || self.restart_in_flight
+    }
+
+    pub(crate) fn peripherals_recording(&self) -> bool {
+        self.section == Section::Tartarus && self.peripherals.is_recording()
     }
 
     fn has_modal_overlay(&self) -> bool {
@@ -1877,7 +1882,9 @@ impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // One layout at the authored width: scale it with the window, and
         // keep Ctrl+plus/minus as a multiplier on top of that scale.
-        if let Some(key) = layout_scale::zoom_key(ctx) {
+        if !self.peripherals_recording()
+            && let Some(key) = layout_scale::zoom_key(ctx)
+        {
             self.user_zoom = layout_scale::apply_zoom_key(self.user_zoom, key);
             prefs::store_user_zoom(self.user_zoom);
         }
@@ -1920,7 +1927,7 @@ impl eframe::App for StudioApp {
         self.sync_model_changes(
             pointer_down || focused_model_text.is_some() || self.field_edit.is_some(),
         );
-        let (undo, redo, save) = if self.has_modal_overlay() || self.peripherals.is_recording() {
+        let (undo, redo, save) = if self.has_modal_overlay() || self.peripherals_recording() {
             (false, false, false)
         } else {
             ctx.input_mut(|input| {

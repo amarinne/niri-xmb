@@ -1361,15 +1361,19 @@ impl StudioApp {
                 let page = (self.content_visible_height - 64.0).max(120.0);
                 // ScrollArea negates programmatic deltas at its sink, so
                 // PageDown (offset grows) passes a negative delta.
-                let scroll_delta = ui.input(|input| {
-                    if input.key_pressed(egui::Key::PageDown) {
-                        -page
-                    } else if input.key_pressed(egui::Key::PageUp) {
-                        page
-                    } else {
-                        0.0
-                    }
-                }) + ctx
+                let scroll_delta = if self.peripherals_recording() {
+                    0.0
+                } else {
+                    ui.input(|input| {
+                        if input.key_pressed(egui::Key::PageDown) {
+                            -page
+                        } else if input.key_pressed(egui::Key::PageUp) {
+                            page
+                        } else {
+                            0.0
+                        }
+                    })
+                } + ctx
                     .data_mut(|data| data.remove_temp::<f32>(egui::Id::new("studio-verb-scroll")))
                     .unwrap_or(0.0);
                 let mut area = ScrollArea::vertical().id_salt("section-scroll");

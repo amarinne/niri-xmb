@@ -245,6 +245,43 @@ fn record_and_scan_consume_escape_without_opening_menu_and_errors_target_input()
         "LEFTCTRL + S"
     );
 
+    // Ctrl+- and Ctrl+0 during Record must be captured as bindings rather than
+    // stolen by Studio's global zoom shortcuts.
+    let zoom_before = harness.state().user_zoom;
+    harness.state_mut().peripherals.select_control("10");
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness.step();
+    harness.key_press_modifiers(eframe::egui::Modifiers::CTRL, eframe::egui::Key::Minus);
+    harness.step();
+    assert!(!harness.state().peripherals.tartarus_recording);
+    assert_eq!(
+        harness.state().peripherals.tartarus_effective("10"),
+        "LEFTCTRL + MINUS"
+    );
+    assert!((harness.state().user_zoom - zoom_before).abs() < f32::EPSILON);
+
+    harness.state_mut().peripherals.select_control("11");
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness.step();
+    harness.key_press_modifiers(eframe::egui::Modifiers::CTRL, eframe::egui::Key::Num0);
+    harness.step();
+    assert!(!harness.state().peripherals.tartarus_recording);
+    assert_eq!(
+        harness.state().peripherals.tartarus_effective("11"),
+        "LEFTCTRL + 0"
+    );
+    assert!((harness.state().user_zoom - zoom_before).abs() < f32::EPSILON);
+
+    // Switching sidebar sections cancels active recording and active scan, and
+    // restores global Ctrl+Z handling on the new section.
+    harness.state_mut().peripherals.tartarus_recording = true;
+    harness.state_mut().peripherals.scan_active_control = Some("01".into());
+    harness.state_mut().select_section(Section::Popup);
+    assert!(!harness.state().peripherals.is_recording());
+    assert!(harness.state().peripherals.scan_active_control.is_none());
+    assert!(!harness.state().peripherals_recording());
+    harness.state_mut().select_section(Section::Tartarus);
+
     // Switching tabs cancels any active recording cleanly.
     harness.state_mut().peripherals.tartarus_recording = true;
     harness

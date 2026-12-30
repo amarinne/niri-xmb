@@ -174,10 +174,17 @@ impl PeripheralsState {
         self.tartarus_recording || self.pedal_recording
     }
 
+    pub(crate) fn cancel_transient_modes(&mut self) {
+        self.tartarus_recording = false;
+        self.pedal_recording = false;
+        if self.scanner.is_some() || self.scan_active_control.is_some() {
+            self.stop_scan();
+        }
+    }
+
     pub(crate) fn set_tab(&mut self, tab: TartarusTab) {
         if self.tab != tab {
-            self.tartarus_recording = false;
-            self.pedal_recording = false;
+            self.cancel_transient_modes();
             self.tab = tab;
         }
     }
