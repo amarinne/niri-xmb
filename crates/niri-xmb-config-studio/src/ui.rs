@@ -1404,6 +1404,7 @@ impl StudioApp {
                                 let stops = std::mem::take(&mut self.flydigi.content_stops);
                                 self.content_focus.extend(stops);
                             }
+                            Section::Tartarus => self.tartarus_section(ui),
                         }
                         ui.add_space(24.0);
                         if let Some(id) = crate::sections::list::take_focus_request(ui.ctx()) {

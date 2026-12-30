@@ -1,5 +1,5 @@
-//! Separate Logitech B100 (046d:c077) 3-switch foot pedal mapper under
-//! `Controller › Buttons` for mic control and custom bindings.
+//! Separate Logitech B100 (046d:c077) 3-switch foot pedal tab under the
+//! `Tartarus` section for mic control and custom bindings.
 
 use super::key_record::egui_key_to_binding;
 use super::tartarus_ui::paint_status_pill;
@@ -7,10 +7,10 @@ use super::{MonitorSnapshot, resolve_niri_xmb_bin};
 use crate::StudioApp;
 use crate::focus::{close_group, open_group};
 use crate::style::{
-    ACCENT, BORDER, CARD, FIELD_BG, OK, TARTARUS_ACTIVE_BG, TARTARUS_AMBER, TARTARUS_AMBER_BG,
+    ACCENT, BORDER, CARD, FIELD_BG, TARTARUS_ACTIVE_BG, TARTARUS_AMBER, TARTARUS_AMBER_BG,
     TARTARUS_AMBER_BORDER, TARTARUS_APPLY_BG, TARTARUS_DANGER_BG, TARTARUS_MINT,
     TARTARUS_MINT_BORDER, TARTARUS_OFF, TARTARUS_OFF_BG, TARTARUS_OFF_BORDER, TEXT, TEXT_BRIGHT,
-    TEXT_DIM, TEXT_MUTED, WIDGET_ACTIVE_BG, WIDGET_INACTIVE_BG, with_alpha,
+    TEXT_DIM, WIDGET_ACTIVE_BG, WIDGET_INACTIVE_BG, with_alpha,
 };
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Event, FontId, Key, Layout, Pos2, Rect, RichText, Sense,
@@ -35,36 +35,8 @@ const KEY_PRESETS: &[(&str, &str)] = &[
 ];
 
 impl StudioApp {
-    pub(crate) fn foot_pedal_buttons_page(&mut self, ui: &mut Ui) {
-        self.peripherals.ensure_loaded(ui.ctx());
+    pub(crate) fn foot_pedal_buttons_page(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
         self.handle_pedal_recording_keys(ui.ctx());
-
-        let snap = self.peripherals.snapshot();
-
-        // Single top toolbar row: device title + status pills on left, device switcher on right.
-        self.buttons_device_strip(ui, |ui| {
-            ui.label(
-                RichText::new("Logitech B100 Foot Pedal")
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            let (conn_lbl, conn_col) = if snap.pedal_connected {
-                ("Connected", OK)
-            } else {
-                ("Offline", TEXT_MUTED)
-            };
-            paint_status_pill(ui, conn_lbl, FIELD_BG, conn_col, BORDER);
-
-            let (remap_lbl, remap_bg, remap_fg, remap_bd) = if snap.pedal_remap.active {
-                ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
-            } else {
-                ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
-            };
-            paint_status_pill(ui, remap_lbl, remap_bg, remap_fg, remap_bd);
-        });
-
-        ui.add_space(10.0);
 
         // Visual 3-pedal strip diagram (original vector illustration).
         let strip_group = open_group(ui, "pedal-strip", "Foot Pedals", false);
@@ -89,7 +61,7 @@ impl StudioApp {
         close_group(ui, insp_group, insp_resp.response.rect);
 
         ui.add_space(10.0);
-        self.pedal_footer_bar(ui, &snap);
+        self.pedal_footer_bar(ui, snap);
     }
 
     fn handle_pedal_recording_keys(&mut self, ctx: &egui::Context) {

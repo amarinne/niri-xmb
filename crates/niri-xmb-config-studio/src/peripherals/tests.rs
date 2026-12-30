@@ -1,8 +1,7 @@
-//! Focused headless Config Studio tests for Tartarus Pro & Logitech B100
-//! foot pedal under `Controller › Buttons`, including selection latency checks.
+//! Focused headless Config Studio tests for the dedicated `Tartarus`
+//! section (`Tartarus Pro` and `Foot Pedal`), including selection latency checks.
 
-use super::{ButtonsDevice, MonitorSnapshot};
-use crate::controller::ControllerTab;
+use super::{MonitorSnapshot, TartarusTab};
 use crate::{Section, StudioApp};
 use egui_kittest::Harness;
 use niri_xmb::peripherals::model::{
@@ -36,10 +35,8 @@ fn tartarus_selection_and_edit_responsiveness_stays_off_device_enumeration() {
     };
     {
         let app = harness.state_mut();
-        app.model["gamepad"]["enabled"] = serde_json::json!(true);
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.peripherals.device = ButtonsDevice::TartarusPro;
+        app.section = Section::Tartarus;
+        app.peripherals.tab = TartarusTab::TartarusPro;
         let mut overrides = BTreeMap::new();
         overrides.insert("20".into(), "ENTER".into());
         app.peripherals.seed_fixture(
@@ -118,10 +115,8 @@ fn foot_pedal_page_renders_and_updates_mic_and_custom_bindings() {
     };
     {
         let app = harness.state_mut();
-        app.model["gamepad"]["enabled"] = serde_json::json!(true);
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.peripherals.device = ButtonsDevice::FootPedal;
+        app.section = Section::Tartarus;
+        app.peripherals.tab = TartarusTab::FootPedal;
         app.peripherals.seed_fixture(
             factory_defaults_map(),
             BTreeMap::new(),
@@ -161,10 +156,8 @@ fn foot_pedal_page_renders_and_updates_mic_and_custom_bindings() {
     // Narrow 900x600 size also renders cleanly without panic or overflow.
     if let Some(mut narrow) = studio_harness([900.0, 600.0]) {
         let app = narrow.state_mut();
-        app.model["gamepad"]["enabled"] = serde_json::json!(true);
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.peripherals.device = ButtonsDevice::TartarusPro;
+        app.section = Section::Tartarus;
+        app.peripherals.tab = TartarusTab::TartarusPro;
         app.peripherals.seed_fixture(
             factory_defaults_map(),
             BTreeMap::new(),
@@ -173,7 +166,7 @@ fn foot_pedal_page_renders_and_updates_mic_and_custom_bindings() {
             false,
         );
         narrow.step();
-        narrow.state_mut().peripherals.device = ButtonsDevice::FootPedal;
+        narrow.state_mut().peripherals.tab = TartarusTab::FootPedal;
         narrow.step();
     }
 }
@@ -185,10 +178,8 @@ fn record_and_scan_consume_escape_without_opening_menu_and_errors_target_input()
     };
     {
         let app = harness.state_mut();
-        app.model["gamepad"]["enabled"] = serde_json::json!(true);
-        app.section = Section::Controller;
-        app.controller_tab = ControllerTab::Bindings;
-        app.peripherals.device = ButtonsDevice::TartarusPro;
+        app.section = Section::Tartarus;
+        app.peripherals.tab = TartarusTab::TartarusPro;
         app.peripherals.seed_fixture(
             factory_defaults_map(),
             BTreeMap::new(),

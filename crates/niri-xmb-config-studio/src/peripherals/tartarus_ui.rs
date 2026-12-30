@@ -1,17 +1,19 @@
-//! Interactive 28-control Razer Tartarus Pro visual mapper page under
-//! `Controller › Buttons`.
+//! Dedicated `Tartarus` section hosting the interactive 28-control Razer
+//! Tartarus Pro visual mapper and the Logitech B100 foot pedal tab.
 
 use super::key_record::egui_key_to_binding;
-use super::{MonitorSnapshot, TartarusActionTarget, resolve_niri_xmb_bin};
+use super::{MonitorSnapshot, TartarusActionTarget, TartarusTab, resolve_niri_xmb_bin};
 use crate::StudioApp;
-use crate::focus::{close_group, open_group};
+use crate::card_frame;
+use crate::focus::{close_group, open_group, page_id, paint_focus_ring};
 use crate::style::{
     ACCENT, BORDER, CARD, FIELD_BG, OK, TARTARUS_ACTIVE_BG, TARTARUS_AMBER, TARTARUS_AMBER_BG,
     TARTARUS_AMBER_BORDER, TARTARUS_APPLY_BG, TARTARUS_CROSS, TARTARUS_CROSS_HUB,
     TARTARUS_CROSS_RING, TARTARUS_DANGER_BG, TARTARUS_MINT, TARTARUS_MINT_BORDER, TARTARUS_OFF,
     TARTARUS_OFF_BG, TARTARUS_OFF_BORDER, TARTARUS_PILL_BG, TARTARUS_SCAN_ROW_BG, TEXT,
-    TEXT_BRIGHT, TEXT_MUTED, WHITE, WIDGET_ACTIVE_BG, WIDGET_INACTIVE_BG, with_alpha,
+    TEXT_BRIGHT, TEXT_DIM, TEXT_MUTED, WHITE, WIDGET_ACTIVE_BG, WIDGET_INACTIVE_BG, with_alpha,
 };
+use crate::widgets::icons;
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Event, FontId, Key, Layout, Pos2, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui, Vec2,
@@ -42,42 +44,132 @@ const QUICK_ROW_2: &[(&str, &str)] = &[
 ];
 
 impl StudioApp {
-    pub(crate) fn tartarus_buttons_page(&mut self, ui: &mut Ui) {
+    /// Dedicated top-level `Tartarus` section with native tab strip
+    /// (`Tartarus Pro` and `Foot Pedal`) matching `Controller`.
+    pub(crate) fn tartarus_section(&mut self, ui: &mut Ui) {
         self.peripherals.ensure_loaded(ui.ctx());
         self.peripherals.poll_scanner(ui.ctx());
+        let snap = self.peripherals.snapshot();
+
+        self.tartarus_page_header(ui, &snap);
+
+        let width = ui.available_width();
+        let frame = card_frame();
+        let margin = frame.inner_margin.sum().x;
+        frame.show(ui, |ui| {
+            ui.set_width((width - margin).max(0.0));
+            match self.peripherals.tab {
+                TartarusTab::TartarusPro => self.tartarus_buttons_page(ui, &snap),
+                TartarusTab::FootPedal => self.foot_pedal_buttons_page(ui, &snap),
+            }
+        });
+    }
+
+    fn tartarus_page_header(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
+        let mut tabs = [Rect::NOTHING; 2];
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (slot, tab) in tabs.iter_mut().zip(TartarusTab::ALL) {
+                *slot = self.tartarus_tab_button(ui, tab);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (connected, remap_active, device_name) = match self.peripherals.tab {
+                    TartarusTab::TartarusPro => (
+                        snap.tartarus_connected,
+                        snap.tartarus_remap.active,
+                        "Razer Tartarus Pro",
+                    ),
+                    TartarusTab::FootPedal => (
+                        snap.pedal_connected,
+                        snap.pedal_remap.active,
+                        "Logitech B100",
+                    ),
+                };
+                let (remap_label, remap_bg, remap_fg, remap_bd) = if remap_active {
+                    ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
+                } else {
+                    ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
+                };
+                paint_status_pill(ui, remap_label, remap_bg, remap_fg, remap_bd);
+                let (conn_label, conn_col) = if connected {
+                    ("Connected", OK)
+                } else {
+                    ("Offline", TEXT_MUTED)
+                };
+                paint_status_pill(ui, conn_label, FIELD_BG, conn_col, BORDER);
+                ui.label(RichText::new(device_name).size(11.0).color(TEXT_MUTED));
+            });
+        });
+        for (index, rect) in tabs.iter().enumerate() {
+            let section = self.section.index();
+            let label = TartarusTab::ALL[index].label();
+            self.focus.register_page(section, index, *rect, label);
+            if self.focus.focused(page_id(section, index)) {
+                paint_focus_ring(ui, *rect);
+            }
+        }
+        ui.add_space(8.0);
+    }
+
+    fn tartarus_tab_button(&mut self, ui: &mut Ui, tab: TartarusTab) -> Rect {
+        let is_selected = self.peripherals.tab == tab;
+        let color = if is_selected { TEXT_BRIGHT } else { TEXT_DIM };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(tab.label().to_string(), FontId::proportional(11.5), color);
+        let size = Vec2::new(galley.size().x + 38.0, 22.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let stroke = if is_selected {
+            Stroke::new(1.2_f32, ACCENT)
+        } else if response.hovered() {
+            Stroke::new(1.0_f32, TEXT_DIM)
+        } else {
+            Stroke::new(1.0_f32, BORDER)
+        };
+        let fill = if is_selected {
+            with_alpha(ACCENT, 30)
+        } else {
+            FIELD_BG
+        };
+        let painter = ui.painter();
+        painter.rect(rect, 4.0, fill, stroke, StrokeKind::Inside);
+        let icon = Rect::from_center_size(
+            Pos2::new(rect.min.x + 19.0, rect.center().y),
+            Vec2::new(16.0, 14.0),
+        );
+        match tab {
+            TartarusTab::TartarusPro => icons::paint_keyboard(painter, icon, color),
+            TartarusTab::FootPedal => icons::paint_gear(painter, icon, color),
+        }
+        painter.galley(
+            Pos2::new(rect.min.x + 28.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if response.clicked() {
+            if let Some(index) = TartarusTab::ALL
+                .iter()
+                .position(|candidate| *candidate == tab)
+            {
+                self.focus.sync(page_id(self.section.index(), index));
+            }
+            self.peripherals.tab = tab;
+        }
+        rect
+    }
+
+    pub(crate) fn tartarus_buttons_page(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
         self.handle_tartarus_recording_keys(ui.ctx());
 
-        let snap = self.peripherals.snapshot();
         let avail_w = ui.available_width();
         let compact_height = ui.ctx().screen_rect().height() < 760.0;
-
-        self.buttons_device_strip(ui, |ui| {
-            ui.label(
-                RichText::new("Tartarus Pro")
-                    .size(14.0)
-                    .strong()
-                    .color(TEXT),
-            );
-            let (conn_label, conn_col) = if snap.tartarus_connected {
-                ("Connected", OK)
-            } else {
-                ("Offline", TEXT_MUTED)
-            };
-            paint_status_pill(ui, conn_label, FIELD_BG, conn_col, BORDER);
-            let (remap_label, remap_bg, remap_fg, remap_bd) = if snap.tartarus_remap.active {
-                ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
-            } else {
-                ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
-            };
-            paint_status_pill(ui, remap_label, remap_bg, remap_fg, remap_bd);
-        });
-        ui.add_space(if compact_height { 4.0 } else { 8.0 });
 
         if avail_w >= 860.0 {
             let gap = 14.0;
             let canvas_w = ((avail_w - gap) * 0.46).clamp(320.0, 540.0);
             let right_w = (avail_w - canvas_w - gap).max(340.0);
-            let max_canvas_h = if compact_height { 410.0 } else { 620.0 };
+            let max_canvas_h = if compact_height { 430.0 } else { 620.0 };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
@@ -106,8 +198,8 @@ impl StudioApp {
             self.tartarus_right_pane(ui, compact_height);
         }
 
-        ui.add_space(if compact_height { 4.0 } else { 8.0 });
-        self.tartarus_footer_bar(ui, &snap, compact_height);
+        ui.add_space(if compact_height { 6.0 } else { 8.0 });
+        self.tartarus_footer_bar(ui, snap, compact_height);
     }
 
     fn handle_tartarus_recording_keys(&mut self, ctx: &egui::Context) {

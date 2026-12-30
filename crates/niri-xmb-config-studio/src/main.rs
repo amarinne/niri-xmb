@@ -143,15 +143,17 @@ enum Section {
     Keyboard,
     Controller,
     FlyDigi,
+    Tartarus,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str); 5] = [
+    const ALL: [(Section, &'static str); 6] = [
         (Self::Popup, "Panel"),
         (Self::Bars, "Bars"),
         (Self::Keyboard, "Keyboard"),
         (Self::Controller, "Controller"),
         (Self::FlyDigi, "FlyDigi"),
+        (Self::Tartarus, "Tartarus"),
     ];
 
     pub(crate) const fn pref_key(self) -> &'static str {
@@ -161,6 +163,7 @@ impl Section {
             Self::Keyboard => "keyboard",
             Self::Controller => "controller",
             Self::FlyDigi => "flydigi",
+            Self::Tartarus => "tartarus",
         }
     }
 
@@ -171,6 +174,7 @@ impl Section {
             "keyboard" => Self::Keyboard,
             "controller" => Self::Controller,
             "flydigi" => Self::FlyDigi,
+            "tartarus" => Self::Tartarus,
             _ => Self::Popup,
         }
     }
@@ -2027,6 +2031,7 @@ impl eframe::App for StudioApp {
                 | Section::Keyboard
                 | Section::Controller
                 | Section::FlyDigi
+                | Section::Tartarus
         ) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }

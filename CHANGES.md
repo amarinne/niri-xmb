@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add Razer Tartarus Pro visual mapper and Logitech B100 foot pedal mic controls under `Controller › Buttons` with CLI parity (`niri-xmb tartarus`, `niri-xmb pedal`).
+- Add Razer Tartarus Pro visual mapper and Logitech B100 foot pedal mic controls in a dedicated `Tartarus` section with CLI parity (`niri-xmb tartarus`, `niri-xmb pedal`).
 
 ## 0.5.0 (2026-12-30)
 

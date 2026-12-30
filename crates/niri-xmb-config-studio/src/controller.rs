@@ -72,29 +72,8 @@ pub(crate) fn tab_strip_rects(ctx: &egui::Context) -> Option<TabStripRects> {
 
 impl StudioApp {
     pub(super) fn controller_section(&mut self, ui: &mut Ui) {
-        let peripheral_selected =
-            self.peripherals.device != crate::peripherals::ButtonsDevice::Gamepad;
-        if !self.gamepad_enabled() && !peripheral_selected {
+        if !self.gamepad_enabled() {
             self.controller_disabled_card(ui);
-            return;
-        }
-        if !self.gamepad_enabled() && peripheral_selected {
-            let width = ui.available_width();
-            let frame = card_frame();
-            let margin = frame.inner_margin.sum().x;
-            frame.show(ui, |ui| {
-                ui.set_width((width - margin).max(0.0));
-                match self.peripherals.device {
-                    crate::peripherals::ButtonsDevice::TartarusPro => {
-                        self.tartarus_buttons_page(ui);
-                    }
-                    crate::peripherals::ButtonsDevice::FootPedal => {
-                        self.foot_pedal_buttons_page(ui);
-                    }
-                    crate::peripherals::ButtonsDevice::Gamepad => {}
-                }
-            });
-            ui.add_space(8.0);
             return;
         }
         self.buttons.page_origin = ui.min_rect().top();
@@ -267,19 +246,6 @@ impl StudioApp {
                 self.focus.sync_later(page_id(self.section.index(), 0));
             }
         }
-        ui.add_space(10.0);
-        ui.horizontal_wrapped(|ui| {
-            let tartarus_btn = ui.button("Tartarus Pro");
-            self.note_content(&tartarus_btn);
-            if tartarus_btn.clicked() {
-                self.peripherals.device = crate::peripherals::ButtonsDevice::TartarusPro;
-            }
-            let pedal_btn = ui.button("Foot Pedal");
-            self.note_content(&pedal_btn);
-            if pedal_btn.clicked() {
-                self.peripherals.device = crate::peripherals::ButtonsDevice::FootPedal;
-            }
-        });
     }
 
     /// The stage card and, on the Analog tab, the live stick card. The wide
@@ -633,7 +599,7 @@ mod headless_layout_tests {
             harness.state().buttons.dock_target().is_none(),
             "switching tabs closes the dock, like a click"
         );
-        // Close goes out one level, to the rail; Down moves to FlyDigi without wrap.
+        // Close goes out one level, to the rail; Down moves to the bottom (Tartarus) without wrap.
         key(&mut harness, egui::Key::Escape);
         assert_eq!(
             current_kind(&harness),
@@ -641,10 +607,16 @@ mod headless_layout_tests {
         );
         key(&mut harness, egui::Key::ArrowDown);
         key(&mut harness, egui::Key::ArrowDown);
+        key(&mut harness, egui::Key::ArrowDown);
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(Section::Tartarus.index())),
+            "down stops at the bottom of the rail without wrapping"
+        );
+        key(&mut harness, egui::Key::ArrowUp);
         assert_eq!(
             current_kind(&harness),
             Some(NodeKind::Section(Section::FlyDigi.index())),
-            "down stops at the bottom of the rail without wrapping"
         );
         key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().section, Section::FlyDigi);

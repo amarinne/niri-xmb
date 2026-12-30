@@ -147,9 +147,9 @@ fn o2_missing_config_lands_on_panel_with_clean_defaults_and_minimal_first_save()
     fs::remove_dir_all(&dir).ok();
 }
 
-/// Rail order is Panel -> Bars -> Keyboard -> Controller -> FlyDigi, stays
-/// stable across controller hotplug, and all 5 sections are reachable via the
-/// 8 popup verbs.
+/// Rail order is Panel -> Bars -> Keyboard -> Controller -> FlyDigi -> Tartarus,
+/// stays stable across controller hotplug, and all 6 sections are reachable via
+/// the 8 popup verbs.
 #[test]
 fn o2_rail_order_is_panel_first_stable_and_all_five_sections_are_verb_reachable() {
     assert_eq!(
@@ -160,9 +160,17 @@ fn o2_rail_order_is_panel_first_stable_and_all_five_sections_are_verb_reachable(
             (Section::Keyboard, "Keyboard"),
             (Section::Controller, "Controller"),
             (Section::FlyDigi, "FlyDigi"),
+            (Section::Tartarus, "Tartarus"),
         ]
     );
     let mut harness = require_harness([1440.0, 920.0], journey_config("o2_rail"));
+    harness.state_mut().peripherals.seed_fixture(
+        niri_xmb::peripherals::model::factory_defaults_map(),
+        std::collections::BTreeMap::new(),
+        niri_xmb::peripherals::model::PedalConfig::default(),
+        crate::peripherals::MonitorSnapshot::default(),
+        false,
+    );
     assert_eq!(harness.state().section, Section::Popup);
 
     // Simulate controller hotplug while walking every rail section by verbs.

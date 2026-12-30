@@ -1,6 +1,6 @@
-//! Shared Config Studio state and background device monitor for the Razer
-//! Tartarus Pro visual mapper and Logitech B100 foot pedal under
-//! `Controller › Buttons`.
+//! Shared Config Studio state and background device monitor for the
+//! dedicated `Tartarus` section (Razer Tartarus Pro visual mapper and
+//! Logitech B100 foot pedal).
 //!
 //! Device presence and runtime remap status are polled strictly on a low-rate
 //! background thread so UI clicks, hovers, and key selections never touch
@@ -41,19 +41,17 @@ use std::time::{Duration, Instant};
 const NOTICE_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum ButtonsDevice {
+pub(crate) enum TartarusTab {
     #[default]
-    Gamepad,
     TartarusPro,
     FootPedal,
 }
 
-impl ButtonsDevice {
-    pub(crate) const ALL: [Self; 3] = [Self::Gamepad, Self::TartarusPro, Self::FootPedal];
+impl TartarusTab {
+    pub(crate) const ALL: [Self; 2] = [Self::TartarusPro, Self::FootPedal];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Gamepad => "Gamepad",
             Self::TartarusPro => "Tartarus Pro",
             Self::FootPedal => "Foot Pedal",
         }
@@ -88,7 +86,7 @@ fn probe_monitor_snapshot() -> MonitorSnapshot {
 }
 
 pub(crate) struct PeripheralsState {
-    pub(crate) device: ButtonsDevice,
+    pub(crate) tab: TartarusTab,
     loaded: bool,
     fixture_mode: bool,
     nav_suppressed: bool,
@@ -127,7 +125,7 @@ pub(crate) struct PeripheralsState {
 impl Default for PeripheralsState {
     fn default() -> Self {
         Self {
-            device: ButtonsDevice::Gamepad,
+            tab: TartarusTab::TartarusPro,
             loaded: false,
             fixture_mode: false,
             nav_suppressed: false,
@@ -426,6 +424,10 @@ impl PeripheralsState {
 
     pub(crate) fn export_tartarus_png(&mut self) {
         self.tartarus_action_feedback = None;
+        if self.fixture_mode {
+            self.post_tartarus_notice("Exported PNG");
+            return;
+        }
         let out = default_export_photo();
         let photo = tartarus_photo_file();
         let photo_opt = photo.is_file().then_some(photo.as_path());

@@ -315,6 +315,13 @@ fn tree_actions_bar_undoes_an_edit() {
 fn every_registered_field_has_a_non_pointer_activation() {
     let mut harness = open_flydigi(crate::flydigi::fixture::FixtureState::Idle);
     harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
+    harness.state_mut().peripherals.seed_fixture(
+        niri_xmb::peripherals::model::factory_defaults_map(),
+        std::collections::BTreeMap::new(),
+        niri_xmb::peripherals::model::PedalConfig::default(),
+        crate::peripherals::MonitorSnapshot::default(),
+        false,
+    );
     let mut pages: Vec<(Section, Option<usize>)> = (0..PopupTab::ALL.len())
         .map(|page| (Section::Popup, Some(page)))
         .collect();
@@ -322,6 +329,9 @@ fn every_registered_field_has_a_non_pointer_activation() {
     pages.push((Section::Keyboard, None));
     pages.extend((0..ControllerTab::ALL.len()).map(|page| (Section::Controller, Some(page))));
     pages.push((Section::FlyDigi, None));
+    pages.extend(
+        (0..crate::peripherals::TartarusTab::ALL.len()).map(|page| (Section::Tartarus, Some(page))),
+    );
     let mut checked = 0;
     for (section, page) in pages {
         {
@@ -330,6 +340,9 @@ fn every_registered_field_has_a_non_pointer_activation() {
             match (section, page) {
                 (Section::Controller, Some(page)) => app.controller_tab = ControllerTab::ALL[page],
                 (Section::Popup, Some(page)) => app.popup_tab = PopupTab::ALL[page],
+                (Section::Tartarus, Some(page)) => {
+                    app.peripherals.tab = crate::peripherals::TartarusTab::ALL[page];
+                }
                 _ => {}
             }
         }
