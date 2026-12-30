@@ -260,21 +260,21 @@ pub const PEDAL_SWITCHES: [PedalSwitchSpec; 3] = [
     PedalSwitchSpec {
         id: "pedal_1",
         label: "Pedal 1",
-        switch_hint: "Left Switch",
+        switch_hint: "LMB",
         evdev_code: KeyCode::BTN_LEFT.0,
         default_binding: "MIC PTT",
     },
     PedalSwitchSpec {
         id: "pedal_2",
         label: "Pedal 2",
-        switch_hint: "Right Switch",
+        switch_hint: "RMB",
         evdev_code: KeyCode::BTN_RIGHT.0,
         default_binding: "NONE",
     },
     PedalSwitchSpec {
         id: "pedal_3",
         label: "Pedal 3",
-        switch_hint: "Middle Switch",
+        switch_hint: "MMB",
         evdev_code: KeyCode::BTN_MIDDLE.0,
         default_binding: "NONE",
     },
@@ -538,8 +538,8 @@ fn lookup_alias(token: &str) -> &str {
         "LEFT CLICK" | "LEFTCLICK" | "LMB" | "MOUSE1" => "BTN LEFT",
         "RIGHT CLICK" | "RIGHTCLICK" | "RMB" | "MOUSE2" => "BTN RIGHT",
         "MIDDLE" | "MIDDLE CLICK" | "MMB" | "MOUSE3" => "BTN MIDDLE",
-        "SIDE" | "BACK" | "MOUSE4" => "BTN SIDE",
-        "EXTRA" | "FORWARD" | "MOUSE5" => "BTN EXTRA",
+        "SIDE" | "BACK" | "MOUSE BACK" | "MOUSE4" => "BTN SIDE",
+        "EXTRA" | "FORWARD" | "MOUSE FWD" | "MOUSE FORWARD" | "MOUSE5" => "BTN EXTRA",
         other => other,
     }
 }

@@ -36,7 +36,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const NOTICE_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum ButtonsDevice {
@@ -56,6 +58,13 @@ impl ButtonsDevice {
             Self::FootPedal => "Foot Pedal",
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TartarusActionTarget {
+    Scan,
+    Export,
+    Remap,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -81,8 +90,8 @@ fn probe_monitor_snapshot() -> MonitorSnapshot {
 pub(crate) struct PeripheralsState {
     pub(crate) device: ButtonsDevice,
     loaded: bool,
-    /// When true, skip touching live host files or spawning the background probe.
     fixture_mode: bool,
+    nav_suppressed: bool,
 
     // Tartarus Pro state
     pub(crate) scan: BTreeMap<String, String>,
@@ -91,8 +100,9 @@ pub(crate) struct PeripheralsState {
     pub(crate) hovered_control: Option<String>,
     pub(crate) tartarus_draft: String,
     pub(crate) tartarus_recording: bool,
-    pub(crate) tartarus_notice: String,
-    pub(crate) tartarus_feedback: String,
+    tartarus_notice: Option<(String, Option<Instant>)>,
+    pub(crate) tartarus_input_feedback: String,
+    pub(crate) tartarus_action_feedback: Option<(TartarusActionTarget, String)>,
     pub(crate) scan_active_control: Option<String>,
     scanner: Option<TartarusScanner>,
     pad_texture: Option<TextureHandle>,
@@ -103,8 +113,9 @@ pub(crate) struct PeripheralsState {
     pub(crate) selected_pedal: String,
     pub(crate) pedal_draft: String,
     pub(crate) pedal_recording: bool,
-    pub(crate) pedal_notice: String,
-    pub(crate) pedal_feedback: String,
+    pedal_notice: Option<(String, Option<Instant>)>,
+    pub(crate) pedal_input_feedback: String,
+    pub(crate) pedal_action_feedback: String,
 
     // Background device/status monitor (off the interaction path)
     monitor_snapshot: Arc<Mutex<MonitorSnapshot>>,
@@ -119,14 +130,16 @@ impl Default for PeripheralsState {
             device: ButtonsDevice::Gamepad,
             loaded: false,
             fixture_mode: false,
+            nav_suppressed: false,
             scan: BTreeMap::new(),
             overrides: BTreeMap::new(),
             selected_control: "08".to_string(),
             hovered_control: None,
             tartarus_draft: "W".to_string(),
             tartarus_recording: false,
-            tartarus_notice: String::new(),
-            tartarus_feedback: String::new(),
+            tartarus_notice: None,
+            tartarus_input_feedback: String::new(),
+            tartarus_action_feedback: None,
             scan_active_control: None,
             scanner: None,
             pad_texture: None,
@@ -135,8 +148,9 @@ impl Default for PeripheralsState {
             selected_pedal: PEDAL_SWITCHES[0].id.to_string(),
             pedal_draft: PEDAL_SWITCHES[0].default_binding.to_string(),
             pedal_recording: false,
-            pedal_notice: String::new(),
-            pedal_feedback: String::new(),
+            pedal_notice: None,
+            pedal_input_feedback: String::new(),
+            pedal_action_feedback: String::new(),
             monitor_snapshot: Arc::new(Mutex::new(MonitorSnapshot::default())),
             monitor_stop: Arc::new(AtomicBool::new(false)),
             monitor_wake: Arc::new(AtomicBool::new(false)),
@@ -158,6 +172,42 @@ impl Drop for PeripheralsState {
 }
 
 impl PeripheralsState {
+    pub(crate) fn suppress_nav_for_frame(&mut self) {
+        self.nav_suppressed = true;
+    }
+
+    pub(crate) fn take_nav_suppressed(&mut self) -> bool {
+        std::mem::take(&mut self.nav_suppressed)
+    }
+
+    pub(crate) fn post_tartarus_notice(&mut self, msg: impl Into<String>) {
+        let expires = (!self.fixture_mode).then(|| Instant::now() + NOTICE_TTL);
+        self.tartarus_notice = Some((msg.into(), expires));
+    }
+
+    pub(crate) fn active_tartarus_notice(&mut self) -> Option<&str> {
+        if let Some((_, Some(exp))) = &self.tartarus_notice
+            && Instant::now() >= *exp
+        {
+            self.tartarus_notice = None;
+        }
+        self.tartarus_notice.as_ref().map(|(s, _)| s.as_str())
+    }
+
+    pub(crate) fn post_pedal_notice(&mut self, msg: impl Into<String>) {
+        let expires = (!self.fixture_mode).then(|| Instant::now() + NOTICE_TTL);
+        self.pedal_notice = Some((msg.into(), expires));
+    }
+
+    pub(crate) fn active_pedal_notice(&mut self) -> Option<&str> {
+        if let Some((_, Some(exp))) = &self.pedal_notice
+            && Instant::now() >= *exp
+        {
+            self.pedal_notice = None;
+        }
+        self.pedal_notice.as_ref().map(|(s, _)| s.as_str())
+    }
+
     /// Load saved JSON data and start the low-rate background monitor lazily
     /// when the user first visits Tartarus Pro or Foot Pedal.
     pub(crate) fn ensure_loaded(&mut self, ctx: &egui::Context) {
@@ -227,6 +277,12 @@ impl PeripheralsState {
         self.pedal = pedal;
         self.pad_texture = None;
         self.pad_uses_photo = use_local_photo;
+        self.tartarus_notice = None;
+        self.pedal_notice = None;
+        self.tartarus_input_feedback.clear();
+        self.tartarus_action_feedback = None;
+        self.pedal_input_feedback.clear();
+        self.pedal_action_feedback.clear();
         if let Ok(mut guard) = self.monitor_snapshot.lock() {
             *guard = snapshot;
         }
@@ -290,7 +346,9 @@ impl PeripheralsState {
 
     pub(crate) fn select_control(&mut self, name: &str) {
         self.tartarus_recording = false;
-        self.tartarus_feedback.clear();
+        self.tartarus_input_feedback.clear();
+        self.tartarus_action_feedback = None;
+        self.tartarus_notice = None;
         self.selected_control = name.to_string();
         self.sync_tartarus_draft();
     }
@@ -314,57 +372,60 @@ impl PeripheralsState {
                     }
                 }
                 Err(err) => {
-                    self.tartarus_feedback = err.to_string();
+                    self.tartarus_input_feedback = err.to_string();
                     return;
                 }
             },
         }
-        self.tartarus_feedback.clear();
+        self.tartarus_input_feedback.clear();
+        self.tartarus_action_feedback = None;
         if !self.fixture_mode {
             if let Err(err) = save_overrides(&self.overrides, &tartarus_bindings_file()) {
-                self.tartarus_feedback = err.to_string();
+                self.tartarus_input_feedback = err.to_string();
                 return;
             }
             let reloaded = reload_tartarus_remap();
-            self.tartarus_notice = if reloaded {
-                format!("Saved {control} · Remap Reloaded")
+            if reloaded {
+                self.post_tartarus_notice(format!("Saved {control} · Remap Reloaded"));
             } else {
-                format!("Saved {control}")
-            };
+                self.post_tartarus_notice(format!("Saved {control}"));
+            }
             self.request_monitor_refresh();
         } else {
-            self.tartarus_notice = format!("Updated {control}");
+            self.post_tartarus_notice(format!("Saved {control}"));
         }
         self.sync_tartarus_draft();
     }
 
     pub(crate) fn reset_all_tartarus(&mut self) {
         self.tartarus_recording = false;
-        self.tartarus_feedback.clear();
-        if self.overrides.is_empty() {
-            self.tartarus_notice = "Already at Hardware Defaults".to_string();
+        self.tartarus_input_feedback.clear();
+        self.tartarus_action_feedback = None;
+        if self.tartarus_custom_count() == 0 {
             return;
         }
         self.overrides.clear();
         if !self.fixture_mode {
             if let Err(err) = save_overrides(&self.overrides, &tartarus_bindings_file()) {
-                self.tartarus_feedback = err.to_string();
+                self.tartarus_action_feedback =
+                    Some((TartarusActionTarget::Remap, err.to_string()));
                 return;
             }
             let reloaded = reload_tartarus_remap();
-            self.tartarus_notice = if reloaded {
-                "All Overrides Cleared · Remap Reloaded".to_string()
+            if reloaded {
+                self.post_tartarus_notice("All Overrides Cleared · Remap Reloaded");
             } else {
-                "All Overrides Cleared".to_string()
-            };
+                self.post_tartarus_notice("All Overrides Cleared");
+            }
             self.request_monitor_refresh();
         } else {
-            self.tartarus_notice = "All Overrides Cleared".to_string();
+            self.post_tartarus_notice("All Overrides Cleared");
         }
         self.sync_tartarus_draft();
     }
 
     pub(crate) fn export_tartarus_png(&mut self) {
+        self.tartarus_action_feedback = None;
         let out = default_export_photo();
         let photo = tartarus_photo_file();
         let photo_opt = photo.is_file().then_some(photo.as_path());
@@ -375,11 +436,11 @@ impl PeripheralsState {
             &out,
         ) {
             Ok(()) => {
-                self.tartarus_feedback.clear();
-                self.tartarus_notice = format!("Exported {}", out.display());
+                self.post_tartarus_notice(format!("Exported {}", out.display()));
             }
             Err(err) => {
-                self.tartarus_feedback = err.to_string();
+                self.tartarus_action_feedback =
+                    Some((TartarusActionTarget::Export, err.to_string()));
             }
         }
     }
@@ -388,7 +449,7 @@ impl PeripheralsState {
         if self.scanner.is_some() {
             self.stop_scan();
         }
-        self.tartarus_feedback.clear();
+        self.tartarus_action_feedback = None;
         if self.fixture_mode {
             if let Ok(mut snap) = self.monitor_snapshot.lock() {
                 snap.tartarus_remap.active = !snap.tartarus_remap.active;
@@ -398,27 +459,15 @@ impl PeripheralsState {
         let st = tartarus_remap_status();
         if st.active && st.owner.as_deref() == Some("niri-xmb") {
             stop_tartarus_remap();
-            self.tartarus_notice = "Remap Stopped · Tartarus Pro Released".to_string();
-        } else if st.active {
-            // Verified handover from legacy tartarus-map worker to niri-xmb worker.
-            match start_tartarus_remap(niri_xmb_exe) {
-                Ok(nst) => {
-                    self.tartarus_notice = format!(
-                        "Remap Active · Handover Complete (PID {})",
-                        nst.pid.unwrap_or(0)
-                    );
-                }
-                Err(err) => {
-                    self.tartarus_feedback = err.to_string();
-                }
-            }
+            self.post_tartarus_notice("Remap Stopped");
         } else {
             match start_tartarus_remap(niri_xmb_exe) {
-                Ok(nst) => {
-                    self.tartarus_notice = format!("Remap Active · PID {}", nst.pid.unwrap_or(0));
+                Ok(_) => {
+                    self.post_tartarus_notice("Remap Started");
                 }
                 Err(err) => {
-                    self.tartarus_feedback = err.to_string();
+                    self.tartarus_action_feedback =
+                        Some((TartarusActionTarget::Remap, err.to_string()));
                 }
             }
         }
@@ -426,6 +475,7 @@ impl PeripheralsState {
     }
 
     pub(crate) fn stop_tartarus_remap_any(&mut self) {
+        self.tartarus_action_feedback = None;
         if self.fixture_mode {
             if let Ok(mut snap) = self.monitor_snapshot.lock() {
                 snap.tartarus_remap.active = false;
@@ -433,22 +483,23 @@ impl PeripheralsState {
             return;
         }
         stop_tartarus_remap();
-        self.tartarus_notice = "Remap Stopped · Tartarus Pro Released".to_string();
+        self.post_tartarus_notice("Remap Stopped");
         self.request_monitor_refresh();
     }
 
     pub(crate) fn start_or_stop_scan(&mut self) {
-        if self.scanner.is_some() {
+        if self.scanner.is_some() || self.scan_active_control.is_some() {
             self.stop_scan();
             return;
         }
         self.tartarus_recording = false;
-        self.tartarus_feedback.clear();
+        self.tartarus_input_feedback.clear();
+        self.tartarus_action_feedback = None;
         if self.fixture_mode {
             self.scan_active_control = Some("01".to_string());
             self.selected_control = "01".to_string();
             self.sync_tartarus_draft();
-            self.tartarus_notice = "Press 01 · Tartarus Pro Isolated".to_string();
+            self.tartarus_notice = None;
             return;
         }
         match TartarusScanner::start(self.scan.clone()) {
@@ -457,11 +508,11 @@ impl PeripheralsState {
                 self.scan_active_control = Some(TARTARUS_CONTROLS[0].name.to_string());
                 self.selected_control = TARTARUS_CONTROLS[0].name.to_string();
                 self.sync_tartarus_draft();
-                self.tartarus_notice = "Press 01 · Tartarus Pro Isolated".to_string();
+                self.tartarus_notice = None;
                 self.request_monitor_refresh();
             }
             Err(err) => {
-                self.tartarus_feedback = err.to_string();
+                self.tartarus_action_feedback = Some((TartarusActionTarget::Scan, err.to_string()));
             }
         }
     }
@@ -477,7 +528,7 @@ impl PeripheralsState {
             scanner.stop();
         }
         self.scan_active_control = None;
-        self.tartarus_notice = "Scan Stopped · Tartarus Pro Released".to_string();
+        self.post_tartarus_notice("Scan Stopped");
         self.request_monitor_refresh();
     }
 
@@ -493,21 +544,13 @@ impl PeripheralsState {
                     self.scan_active_control = Some(control.to_string());
                     self.selected_control = control.to_string();
                     self.sync_tartarus_draft();
-                    let verb = if control.starts_with("Wheel") && control != "Wheel click" {
-                        "Roll"
-                    } else {
-                        "Press"
-                    };
-                    let display = niri_xmb::peripherals::model::control_by_name(control)
-                        .map_or(control, |c| c.display_name);
-                    self.tartarus_notice = format!("{verb} {display} · Tartarus Pro Isolated");
                 }
                 ScanUpdate::Captured { control, value } => {
                     self.scan.insert(control.to_string(), value);
                     self.sync_tartarus_draft();
                 }
                 ScanUpdate::Finished { message, .. } => {
-                    self.tartarus_notice = message;
+                    self.post_tartarus_notice(message);
                     self.scan_active_control = None;
                     finished = true;
                 }
@@ -527,7 +570,9 @@ impl PeripheralsState {
 
     pub(crate) fn select_pedal(&mut self, id: &str) {
         self.pedal_recording = false;
-        self.pedal_feedback.clear();
+        self.pedal_input_feedback.clear();
+        self.pedal_action_feedback.clear();
+        self.pedal_notice = None;
         self.selected_pedal = id.to_string();
         self.sync_pedal_draft();
     }
@@ -540,56 +585,61 @@ impl PeripheralsState {
         let spec = match parse_binding(raw) {
             Ok(s) => s,
             Err(err) => {
-                self.pedal_feedback = err.to_string();
+                self.pedal_input_feedback = err.to_string();
                 return;
             }
         };
         self.pedal
             .switches
             .insert(switch_id.to_string(), spec.canonical);
-        self.pedal_feedback.clear();
+        self.pedal_input_feedback.clear();
+        self.pedal_action_feedback.clear();
         if !self.fixture_mode {
             if let Err(err) = save_pedal_config(&self.pedal, &pedal_config_file()) {
-                self.pedal_feedback = err.to_string();
+                self.pedal_input_feedback = err.to_string();
                 return;
             }
             let reloaded = reload_pedal_remap();
-            self.pedal_notice = if reloaded {
-                "Pedal Updated · Remap Reloaded".to_string()
+            if reloaded {
+                self.post_pedal_notice("Saved · Remap Reloaded");
             } else {
-                "Pedal Saved".to_string()
-            };
+                self.post_pedal_notice("Saved");
+            }
             self.request_monitor_refresh();
         } else {
-            self.pedal_notice = "Pedal Updated".to_string();
+            self.post_pedal_notice("Saved");
         }
         self.sync_pedal_draft();
     }
 
     pub(crate) fn reset_all_pedals(&mut self) {
         self.pedal_recording = false;
-        self.pedal_feedback.clear();
+        self.pedal_input_feedback.clear();
+        self.pedal_action_feedback.clear();
+        if self.pedal == PedalConfig::default() {
+            return;
+        }
         self.pedal = PedalConfig::default();
         if !self.fixture_mode {
             if let Err(err) = save_pedal_config(&self.pedal, &pedal_config_file()) {
-                self.pedal_feedback = err.to_string();
+                self.pedal_action_feedback = err.to_string();
                 return;
             }
             let reloaded = reload_pedal_remap();
-            self.pedal_notice = if reloaded {
-                "Pedals Reset · Remap Reloaded".to_string()
+            if reloaded {
+                self.post_pedal_notice("Reset to Defaults · Remap Reloaded");
             } else {
-                "Pedals Reset to Defaults".to_string()
-            };
+                self.post_pedal_notice("Reset to Defaults");
+            }
             self.request_monitor_refresh();
         } else {
-            self.pedal_notice = "Pedals Reset to Defaults".to_string();
+            self.post_pedal_notice("Reset to Defaults");
         }
         self.sync_pedal_draft();
     }
 
     pub(crate) fn toggle_pedal_remap(&mut self, niri_xmb_exe: &Path) {
-        self.pedal_feedback.clear();
+        self.pedal_action_feedback.clear();
         if self.fixture_mode {
             if let Ok(mut snap) = self.monitor_snapshot.lock() {
                 snap.pedal_remap.active = !snap.pedal_remap.active;
@@ -598,14 +648,14 @@ impl PeripheralsState {
         }
         if pedal_remap_status().active {
             stop_pedal_remap();
-            self.pedal_notice = "Foot Pedal Stopped · B100 Released".to_string();
+            self.post_pedal_notice("Remap Stopped");
         } else {
             match start_pedal_remap(niri_xmb_exe) {
-                Ok(nst) => {
-                    self.pedal_notice = format!("Foot Pedal Active · PID {}", nst.pid.unwrap_or(0));
+                Ok(_) => {
+                    self.post_pedal_notice("Remap Started");
                 }
                 Err(err) => {
-                    self.pedal_feedback = err.to_string();
+                    self.pedal_action_feedback = err.to_string();
                 }
             }
         }

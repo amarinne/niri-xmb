@@ -542,6 +542,23 @@ fn render_studio_png() {
                     );
                     app.peripherals.select_control("08");
                 }
+                "tartarus-invalid" => {
+                    app.peripherals.device = ButtonsDevice::TartarusPro;
+                    app.peripherals.seed_fixture(
+                        scan,
+                        BTreeMap::new(),
+                        pedal_cfg,
+                        MonitorSnapshot {
+                            tartarus_connected: true,
+                            ..MonitorSnapshot::default()
+                        },
+                        true,
+                    );
+                    app.peripherals.select_control("08");
+                    app.peripherals.tartarus_draft = "NOT_A_KEY".to_string();
+                    app.peripherals
+                        .apply_tartarus_override("08", Some("NOT_A_KEY"));
+                }
                 "pedal" => {
                     app.peripherals.device = ButtonsDevice::FootPedal;
                     app.peripherals.seed_fixture(

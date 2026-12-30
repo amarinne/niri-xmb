@@ -177,3 +177,56 @@ fn foot_pedal_page_renders_and_updates_mic_and_custom_bindings() {
         narrow.step();
     }
 }
+
+#[test]
+fn record_and_scan_consume_escape_without_opening_menu_and_errors_target_input() {
+    let Some(mut harness) = studio_harness([1440.0, 920.0]) else {
+        return;
+    };
+    {
+        let app = harness.state_mut();
+        app.model["gamepad"]["enabled"] = serde_json::json!(true);
+        app.section = Section::Controller;
+        app.controller_tab = ControllerTab::Bindings;
+        app.peripherals.device = ButtonsDevice::TartarusPro;
+        app.peripherals.seed_fixture(
+            factory_defaults_map(),
+            BTreeMap::new(),
+            PedalConfig::default(),
+            MonitorSnapshot {
+                tartarus_connected: true,
+                ..MonitorSnapshot::default()
+            },
+            false,
+        );
+        app.peripherals.tartarus_recording = true;
+    }
+    harness.step();
+    harness.key_press(eframe::egui::Key::Escape);
+    harness.step();
+    assert!(!harness.state().peripherals.tartarus_recording);
+    assert!(
+        !harness.state().show_menu,
+        "Esc during Record must cancel recording without opening the main menu"
+    );
+
+    // Invalid binding error populates only input feedback, never action feedback.
+    harness
+        .state_mut()
+        .peripherals
+        .apply_tartarus_override("08", Some("NOT_A_KEY_XYZ"));
+    assert!(
+        !harness
+            .state()
+            .peripherals
+            .tartarus_input_feedback
+            .is_empty()
+    );
+    assert!(
+        harness
+            .state()
+            .peripherals
+            .tartarus_action_feedback
+            .is_none()
+    );
+}

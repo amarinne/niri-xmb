@@ -157,6 +157,10 @@ impl StudioApp {
                         ui.add_space(4.0);
                         self.modset_inline_controls(ui, index);
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        self.toolbar_device_chips(ui, true);
+                    });
                 },
             )
             .response
@@ -188,6 +192,10 @@ impl StudioApp {
                                     ui.add_space(4.0);
                                     self.modset_inline_controls(ui, index);
                                 }
+                                ui.add_space(4.0);
+                                ui.separator();
+                                ui.add_space(4.0);
+                                self.toolbar_device_chips(ui, false);
                             });
                         });
                 },
@@ -202,6 +210,26 @@ impl StudioApp {
         self.focus
             .register_items(ItemGroup::Situations, None, &items);
         ui.add_space(self.lane_space());
+    }
+
+    fn toolbar_device_chips(&mut self, ui: &mut Ui, rtl: bool) {
+        let mut draw_one = |dev: crate::peripherals::ButtonsDevice| {
+            let active = self.peripherals.device == dev;
+            let btn = chip_button(ui, dev.label(), active);
+            self.note_content(&btn);
+            if btn.clicked() && self.peripherals.device != dev {
+                self.peripherals.device = dev;
+            }
+        };
+        if rtl {
+            for dev in crate::peripherals::ButtonsDevice::ALL.into_iter().rev() {
+                draw_one(dev);
+            }
+        } else {
+            for dev in crate::peripherals::ButtonsDevice::ALL {
+                draw_one(dev);
+            }
+        }
     }
 
     fn toolbar_layers(

@@ -2,7 +2,7 @@
 //! `Controller › Buttons`.
 
 use super::key_record::egui_key_to_binding;
-use super::{MonitorSnapshot, resolve_niri_xmb_bin};
+use super::{MonitorSnapshot, TartarusActionTarget, resolve_niri_xmb_bin};
 use crate::StudioApp;
 use crate::focus::{close_group, open_group};
 use crate::style::{
@@ -49,11 +49,13 @@ impl StudioApp {
 
         let snap = self.peripherals.snapshot();
         let avail_w = ui.available_width();
+        let compact_height = ui.ctx().screen_rect().height() < 760.0;
 
         if avail_w >= 860.0 {
             let gap = 14.0;
-            let canvas_w = ((avail_w - gap) * 0.50).clamp(360.0, 560.0);
-            let right_w = (avail_w - canvas_w - gap).max(320.0);
+            let canvas_w = ((avail_w - gap) * 0.46).clamp(320.0, 540.0);
+            let right_w = (avail_w - canvas_w - gap).max(340.0);
+            let max_canvas_h = if compact_height { 450.0 } else { 620.0 };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(
@@ -61,7 +63,7 @@ impl StudioApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(canvas_w);
-                        self.tartarus_visual_canvas(ui, canvas_w);
+                        self.tartarus_visual_canvas(ui, canvas_w, max_canvas_h);
                     },
                 );
                 ui.add_space(gap);
@@ -71,59 +73,75 @@ impl StudioApp {
                     |ui| {
                         ui.set_width(right_w);
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        self.tartarus_right_pane(ui, &snap);
+                        self.tartarus_right_pane(ui, &snap, compact_height);
                     },
                 );
             });
         } else {
-            let canvas_w = avail_w.min(460.0);
-            self.tartarus_visual_canvas(ui, canvas_w);
-            ui.add_space(8.0);
-            self.tartarus_right_pane(ui, &snap);
+            let canvas_w = avail_w.min(440.0);
+            self.tartarus_visual_canvas(ui, canvas_w, 400.0);
+            ui.add_space(6.0);
+            self.tartarus_right_pane(ui, &snap, compact_height);
         }
 
-        ui.add_space(8.0);
+        ui.add_space(if compact_height { 4.0 } else { 8.0 });
         self.tartarus_footer_bar(ui, &snap);
     }
 
     fn handle_tartarus_recording_keys(&mut self, ctx: &egui::Context) {
-        if self.peripherals.scan_active_control.is_some()
-            && ctx.input(|i| i.key_pressed(Key::Escape))
-        {
-            self.peripherals.stop_scan();
+        if self.peripherals.scan_active_control.is_some() {
+            let esc = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            if esc {
+                self.peripherals.suppress_nav_for_frame();
+                self.peripherals.stop_scan();
+            }
             return;
         }
         if !self.peripherals.tartarus_recording {
             return;
         }
-        let events = ctx.input(|i| i.events.clone());
-        for ev in events {
-            if let Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = ev
-            {
-                if key == Key::Escape {
-                    self.peripherals.tartarus_recording = false;
-                    self.peripherals.tartarus_notice = "Record Cancelled".to_string();
-                    return;
+        self.peripherals.suppress_nav_for_frame();
+        let mut captured: Option<Option<String>> = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|ev| {
+                if captured.is_some() {
+                    return true;
                 }
-                if let Some(binding) = egui_key_to_binding(key, modifiers) {
-                    self.peripherals.tartarus_recording = false;
+                if let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+                {
+                    if *key == Key::Escape {
+                        captured = Some(None);
+                        return false;
+                    }
+                    if let Some(binding) = egui_key_to_binding(*key, *modifiers) {
+                        captured = Some(Some(binding));
+                        return false;
+                    }
+                }
+                true
+            });
+        });
+        if let Some(result) = captured {
+            self.peripherals.tartarus_recording = false;
+            match result {
+                None => self.peripherals.post_tartarus_notice("Record Cancelled"),
+                Some(binding) => {
                     let target = self.peripherals.selected_control.clone();
                     self.peripherals
                         .apply_tartarus_override(&target, Some(&binding));
-                    return;
                 }
             }
         }
     }
 
-    fn tartarus_visual_canvas(&mut self, ui: &mut Ui, width: f32) {
+    fn tartarus_visual_canvas(&mut self, ui: &mut Ui, width: f32, max_height: f32) {
         let aspect = CANVAS_HEIGHT as f32 / CANVAS_WIDTH as f32;
-        let height = (width * aspect).clamp(360.0, 640.0);
+        let height = (width * aspect).clamp(320.0, max_height);
         let draw_w = height / aspect;
         let draw_size = Vec2::new(draw_w, height);
         let scale = draw_w / CANVAS_WIDTH as f32;
@@ -193,10 +211,7 @@ impl StudioApp {
             let is_scan = self.peripherals.scan_active_control.as_deref() == Some(c.name);
 
             let compact = matches!(c.group, ControlGroup::Wheel | ControlGroup::Pad);
-            let mut badge = format_badge_studio(&eff, compact);
-            if !c.studio_prefix.is_empty() && is_remapped && !badge.starts_with(c.studio_prefix) {
-                badge = format!("{}{badge}", c.studio_prefix);
-            }
+            let badge = format_badge_studio(&eff, compact);
 
             let (fg, bg, border) = if is_disabled {
                 (TARTARUS_OFF, TARTARUS_OFF_BG, TARTARUS_OFF_BORDER)
@@ -211,13 +226,25 @@ impl StudioApp {
             let ph = c.badge_h * scale;
             let pill = Rect::from_center_size(center, Vec2::new(pw, ph));
 
+            // Non-overlapping rounded frame around keycap/pill bounds while scanning.
             if is_scan {
-                let scan_center = to_screen(c.x, c.y);
-                let r = c.ring_r * scale;
-                painter.circle_stroke(scan_center, r, Stroke::new(3.5_f32, TARTARUS_MINT));
+                let scan_rect = if c.group == ControlGroup::Key {
+                    let kw = if c.name == "20" { 82.0 } else { 66.0 } * scale;
+                    let kh = if c.name == "20" { 74.0 } else { 58.0 } * scale;
+                    let top_c = to_screen(c.x, c.y + 2.0);
+                    Rect::from_center_size(top_c, Vec2::new(kw, kh)).union(pill.expand(3.0))
+                } else {
+                    pill.expand(4.0)
+                };
+                painter.rect_stroke(
+                    scan_rect,
+                    CornerRadius::same(8),
+                    Stroke::new(2.5_f32, TARTARUS_MINT),
+                    StrokeKind::Outside,
+                );
             }
 
-            let (stroke_color, stroke_w) = if is_selected {
+            let (stroke_color, stroke_w) = if is_selected && !is_scan {
                 (ACCENT, 2.2_f32)
             } else if is_hovered {
                 (TEXT_BRIGHT, 1.8_f32)
@@ -237,7 +264,7 @@ impl StudioApp {
 
             if is_selected && !is_scan {
                 painter.rect_stroke(
-                    pill.expand(2.5),
+                    pill.expand(2.0),
                     CornerRadius::same(7),
                     Stroke::new(1.5_f32, with_alpha(ACCENT, 190)),
                     StrokeKind::Outside,
@@ -251,7 +278,7 @@ impl StudioApp {
             }
             .clamp(8.5, 15.0);
             let font_size = if badge.len() > 5 {
-                (base_font * 0.84).max(8.0)
+                (base_font * 0.86).max(8.0)
             } else {
                 base_font
             };
@@ -265,7 +292,7 @@ impl StudioApp {
         }
     }
 
-    fn tartarus_right_pane(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
+    fn tartarus_right_pane(&mut self, ui: &mut Ui, snap: &MonitorSnapshot, compact: bool) {
         // Header row: device title + connection + live remap badge.
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -282,22 +309,20 @@ impl StudioApp {
             paint_status_pill(ui, conn_label, FIELD_BG, conn_col, BORDER);
 
             let (remap_label, remap_bg, remap_fg, remap_bd) = if snap.tartarus_remap.active {
-                let text = match snap.tartarus_remap.owner.as_deref() {
-                    Some("tartarus-map") => "Remap Active (Legacy)",
-                    _ => "Remap Active",
-                };
-                (text, TARTARUS_ACTIVE_BG, OK, OK)
+                ("Remap Active", TARTARUS_ACTIVE_BG, OK, OK)
             } else {
                 ("Remap Off", FIELD_BG, TEXT_MUTED, BORDER)
             };
             paint_status_pill(ui, remap_label, remap_bg, remap_fg, remap_bd);
         });
 
-        ui.add_space(6.0);
+        ui.add_space(if compact { 4.0 } else { 6.0 });
 
-        // 2-column 28-control list (14 rows x 2 cols).
+        // 2-column 28-control list (14 rows x 2 cols), tightened so 900x600 fits cleanly.
+        let row_h = if compact { 17.5 } else { 20.0 };
         let grid_group = open_group(ui, "tartarus-controls", "Controls", false);
         let grid_resp = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = if compact { 1.5 } else { 2.0 };
             let col_gap = 6.0;
             let col_w = ((ui.available_width() - col_gap) * 0.5).max(130.0);
             for row_idx in 0..14 {
@@ -306,15 +331,14 @@ impl StudioApp {
                     for col in 0..2 {
                         let idx = col * 14 + row_idx;
                         let c = &TARTARUS_CONTROLS[idx];
-                        self.tartarus_control_row(ui, c.name, c.display_name, col_w);
+                        self.tartarus_control_row(ui, c.name, c.display_name, col_w, row_h);
                     }
                 });
-                ui.add_space(2.0);
             }
         });
         close_group(ui, grid_group, grid_resp.response.rect);
 
-        ui.add_space(8.0);
+        ui.add_space(if compact { 4.0 } else { 8.0 });
 
         // Inspector card for the selected control.
         let insp_group = open_group(ui, "tartarus-inspector", "Selected Control", false);
@@ -322,21 +346,28 @@ impl StudioApp {
             .fill(CARD)
             .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(8.0)
-            .inner_margin(egui::Margin::same(10));
+            .inner_margin(egui::Margin::same(if compact { 7 } else { 10 }));
         let insp_resp = insp_frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.tartarus_inspector_body(ui);
+            self.tartarus_inspector_body(ui, compact);
         });
         close_group(ui, insp_group, insp_resp.response.rect);
     }
 
-    fn tartarus_control_row(&mut self, ui: &mut Ui, name: &str, display_name: &str, width: f32) {
+    fn tartarus_control_row(
+        &mut self,
+        ui: &mut Ui,
+        name: &str,
+        display_name: &str,
+        width: f32,
+        height: f32,
+    ) {
         let eff = self.peripherals.tartarus_effective(name);
         let is_remapped = self.peripherals.tartarus_is_remapped(name);
         let is_sel = self.peripherals.selected_control == name;
         let is_scan = self.peripherals.scan_active_control.as_deref() == Some(name);
 
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 21.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         self.note_content(&resp);
 
         let bg = if is_sel {
@@ -382,14 +413,14 @@ impl StudioApp {
             Pos2::new(rect.left() + 6.0, rect.center().y),
             Align2::LEFT_CENTER,
             display_name,
-            FontId::proportional(10.0),
+            FontId::proportional(9.5),
             name_col,
         );
         painter.text(
             Pos2::new(rect.right() - 6.0, rect.center().y),
             Align2::RIGHT_CENTER,
             val_txt,
-            FontId::proportional(10.0),
+            FontId::proportional(9.5),
             val_col,
         );
         if resp.clicked() {
@@ -397,7 +428,7 @@ impl StudioApp {
         }
     }
 
-    fn tartarus_inspector_body(&mut self, ui: &mut Ui) {
+    fn tartarus_inspector_body(&mut self, ui: &mut Ui, compact: bool) {
         let sel = self.peripherals.selected_control.clone();
         let display_name = control_by_name(&sel).map_or(sel.as_str(), |c| c.display_name);
         let hw = self.peripherals.tartarus_hw(&sel);
@@ -405,7 +436,7 @@ impl StudioApp {
         let is_remapped = self.peripherals.tartarus_is_remapped(&sel);
 
         let (state_lbl, state_col) = if eff == "NONE" {
-            ("Disabled", TARTARUS_OFF)
+            ("Off", TARTARUS_OFF)
         } else if is_remapped {
             ("Remapped", TARTARUS_AMBER)
         } else {
@@ -413,13 +444,18 @@ impl StudioApp {
         };
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(display_name).size(15.0).strong().color(TEXT));
+            ui.label(
+                RichText::new(display_name)
+                    .size(if compact { 13.0 } else { 15.0 })
+                    .strong()
+                    .color(TEXT),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 paint_status_pill(ui, state_lbl, FIELD_BG, state_col, state_col);
             });
         });
 
-        ui.add_space(4.0);
+        ui.add_space(if compact { 2.0 } else { 4.0 });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(RichText::new("Hardware").size(10.5).color(TEXT_MUTED));
@@ -438,19 +474,33 @@ impl StudioApp {
             );
         });
 
-        ui.add_space(6.0);
+        ui.add_space(if compact { 4.0 } else { 6.0 });
 
-        // Text entry + Record + Save
+        // Text entry + Record + Save (validation error anchored strictly to text input).
         let mut commit = false;
+        let ctrl_h = if compact { 21.0 } else { 24.0 };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let input_w = (ui.available_width() - 134.0).max(110.0);
             let edit = ui.add_sized(
-                Vec2::new(input_w, 24.0),
+                Vec2::new(input_w, ctrl_h),
                 egui::TextEdit::singleline(&mut self.peripherals.tartarus_draft)
                     .id(egui::Id::new("tartarus-binding-input")),
             );
             self.note_content(&edit);
+            if edit.gained_focus() && self.peripherals.tartarus_recording {
+                self.peripherals.tartarus_recording = false;
+            }
+            if edit.changed() {
+                self.peripherals.tartarus_input_feedback.clear();
+            }
+            if !self.peripherals.tartarus_input_feedback.is_empty() {
+                crate::widgets::warn_hover(
+                    ui,
+                    edit.rect,
+                    &self.peripherals.tartarus_input_feedback,
+                );
+            }
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 commit = true;
             }
@@ -468,27 +518,27 @@ impl StudioApp {
             let rec_btn = ui.add(
                 egui::Button::new(RichText::new(rec_label).size(10.5).strong())
                     .fill(rec_fill)
-                    .min_size(Vec2::new(66.0, 24.0)),
+                    .min_size(Vec2::new(66.0, ctrl_h)),
             );
             self.note_content(&rec_btn);
             if rec_btn.clicked() {
                 self.peripherals.tartarus_recording = !self.peripherals.tartarus_recording;
-                self.peripherals.tartarus_feedback.clear();
+                self.peripherals.tartarus_input_feedback.clear();
                 if self.peripherals.tartarus_recording {
-                    self.peripherals.tartarus_notice =
-                        "Press Desired Key or Combo (Esc Cancels)".to_string();
+                    ui.ctx().memory_mut(|m| {
+                        m.surrender_focus(egui::Id::new("tartarus-binding-input"));
+                    });
+                    self.peripherals
+                        .post_tartarus_notice("Press Key or Combo (Esc Cancels)");
                 }
             }
 
             let save_btn = ui.add(
                 egui::Button::new(RichText::new("Save").size(10.5).strong())
                     .fill(TARTARUS_APPLY_BG)
-                    .min_size(Vec2::new(56.0, 24.0)),
+                    .min_size(Vec2::new(56.0, ctrl_h)),
             );
             self.note_content(&save_btn);
-            if !self.peripherals.tartarus_feedback.is_empty() {
-                crate::widgets::warn_hover(ui, save_btn.rect, &self.peripherals.tartarus_feedback);
-            }
             if save_btn.clicked() {
                 commit = true;
             }
@@ -504,16 +554,17 @@ impl StudioApp {
             }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(if compact { 4.0 } else { 6.0 });
 
         // Quick-assign preset buttons (2 compact wrapped rows).
+        let q_h = if compact { 19.0 } else { 22.0 };
         for row in [QUICK_ROW_1, QUICK_ROW_2] {
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
                 for &(lbl, val) in row {
                     let btn = ui.add(
-                        egui::Button::new(RichText::new(lbl).size(10.0))
-                            .min_size(Vec2::new(0.0, 22.0)),
+                        egui::Button::new(RichText::new(lbl).size(9.5))
+                            .min_size(Vec2::new(0.0, q_h)),
                     );
                     self.note_content(&btn);
                     if btn.clicked() {
@@ -536,19 +587,21 @@ impl StudioApp {
             .inner_margin(egui::Margin::symmetric(10, 6));
         let resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let summary = if !self.peripherals.tartarus_notice.is_empty() {
-                self.peripherals.tartarus_notice.clone()
+            let summary = if let Some(active_ctl) = &self.peripherals.scan_active_control {
+                let verb = if active_ctl.starts_with("Wheel") && active_ctl != "Wheel click" {
+                    "Roll"
+                } else {
+                    "Press"
+                };
+                let display =
+                    control_by_name(active_ctl).map_or(active_ctl.as_str(), |c| c.display_name);
+                format!("{verb} {display}")
+            } else if let Some(notice) = self.peripherals.active_tartarus_notice() {
+                notice.to_string()
             } else {
                 let scanned = self.peripherals.scan.len();
                 let custom = self.peripherals.tartarus_custom_count();
-                if snap.tartarus_remap.active {
-                    format!(
-                        "{scanned} Scanned · {custom} Custom · Remap PID {}",
-                        snap.tartarus_remap.pid.unwrap_or(0)
-                    )
-                } else {
-                    format!("{scanned} Scanned · {custom} Custom · Remap Off")
-                }
+                format!("{scanned} Scanned · {custom} Custom")
             };
 
             let wide = ui.available_width() >= 680.0;
@@ -573,9 +626,11 @@ impl StudioApp {
 
     fn tartarus_footer_buttons(&mut self, ui: &mut Ui, snap: &MonitorSnapshot, rtl: bool) {
         let scanning = self.peripherals.scan_active_control.is_some();
+        let has_custom = self.peripherals.tartarus_custom_count() > 0;
         let niri_exe = resolve_niri_xmb_bin(&self.niri_xmb);
         let legacy_active = snap.tartarus_remap.active
             && snap.tartarus_remap.owner.as_deref() == Some("tartarus-map");
+        let action_err = self.peripherals.tartarus_action_feedback.clone();
 
         let draw_remap = |app: &mut Self, ui: &mut Ui| {
             if legacy_active {
@@ -592,6 +647,9 @@ impl StudioApp {
                         .fill(TARTARUS_APPLY_BG),
                 );
                 app.note_content(&takeover_btn);
+                if let Some((TartarusActionTarget::Remap, msg)) = &action_err {
+                    crate::widgets::warn_hover(ui, takeover_btn.rect, msg);
+                }
                 if takeover_btn.clicked() {
                     app.peripherals.toggle_tartarus_remap(&niri_exe);
                 }
@@ -601,15 +659,16 @@ impl StudioApp {
                 } else {
                     ("Apply Remap", TARTARUS_APPLY_BG)
                 };
-                let remap_btn =
-                    ui.add(egui::Button::new(RichText::new(remap_lbl).strong()).fill(remap_fill));
+                let mut remap_btn = ui.add_enabled(
+                    snap.tartarus_remap.active || snap.tartarus_connected,
+                    egui::Button::new(RichText::new(remap_lbl).strong()).fill(remap_fill),
+                );
+                if !snap.tartarus_connected && !snap.tartarus_remap.active {
+                    remap_btn = remap_btn.on_disabled_hover_text("Connect Razer Tartarus Pro");
+                }
                 app.note_content(&remap_btn);
-                if !app.peripherals.tartarus_feedback.is_empty() {
-                    crate::widgets::warn_hover(
-                        ui,
-                        remap_btn.rect,
-                        &app.peripherals.tartarus_feedback,
-                    );
+                if let Some((TartarusActionTarget::Remap, msg)) = &action_err {
+                    crate::widgets::warn_hover(ui, remap_btn.rect, msg);
                 }
                 if remap_btn.clicked() {
                     app.peripherals.toggle_tartarus_remap(&niri_exe);
@@ -620,13 +679,16 @@ impl StudioApp {
         let draw_export = |app: &mut Self, ui: &mut Ui| {
             let export_btn = ui.button("Export PNG");
             app.note_content(&export_btn);
+            if let Some((TartarusActionTarget::Export, msg)) = &action_err {
+                crate::widgets::warn_hover(ui, export_btn.rect, msg);
+            }
             if export_btn.clicked() {
                 app.peripherals.export_tartarus_png();
             }
         };
 
         let draw_reset = |app: &mut Self, ui: &mut Ui| {
-            let reset_all_btn = ui.button("Reset All");
+            let reset_all_btn = ui.add_enabled(has_custom, egui::Button::new("Reset All"));
             app.note_content(&reset_all_btn);
             if reset_all_btn.clicked() {
                 app.peripherals.reset_all_tartarus();
@@ -640,8 +702,17 @@ impl StudioApp {
             } else {
                 WIDGET_INACTIVE_BG
             };
-            let scan_btn = ui.add(egui::Button::new(scan_lbl).fill(scan_fill));
+            let mut scan_btn = ui.add_enabled(
+                scanning || snap.tartarus_connected,
+                egui::Button::new(scan_lbl).fill(scan_fill),
+            );
+            if !scanning && !snap.tartarus_connected {
+                scan_btn = scan_btn.on_disabled_hover_text("Connect Razer Tartarus Pro");
+            }
             app.note_content(&scan_btn);
+            if let Some((TartarusActionTarget::Scan, msg)) = &action_err {
+                crate::widgets::warn_hover(ui, scan_btn.rect, msg);
+            }
             if scan_btn.clicked() {
                 app.peripherals.start_or_stop_scan();
             }

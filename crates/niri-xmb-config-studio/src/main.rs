@@ -1975,7 +1975,9 @@ impl eframe::App for StudioApp {
                 .into_iter()
                 .map(verbs::PadInput::from),
         );
-        self.handle_nav_keys(ctx, native_before, popup_before, pad);
+        if !self.peripherals.take_nav_suppressed() {
+            self.handle_nav_keys(ctx, native_before, popup_before, pad);
+        }
         let collapsed = ctx
             .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
             .unwrap_or_default();

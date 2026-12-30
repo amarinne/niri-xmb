@@ -283,12 +283,12 @@ pub fn render_original_fallback_base() -> Pixmap {
     fill_rounded_rect(&mut pix, deck, rgba(25, 31, 40, 255));
     stroke_rounded_rect(&mut pix, deck, 2.0, rgba(50, 62, 78, 255));
 
-    // Thumb wing silhouette
+    // Thumb wing silhouette (generous margin around D-pad and key 20)
     let wing = RectBox {
         x: 454.0,
-        y: 240.0,
-        w: 158.0,
-        h: 382.0,
+        y: 238.0,
+        w: 162.0,
+        h: 388.0,
         r: 24.0,
     };
     fill_rounded_rect(&mut pix, wing, rgba(24, 30, 38, 255));
@@ -305,27 +305,27 @@ pub fn render_original_fallback_base() -> Pixmap {
     fill_rounded_rect(&mut pix, palm, rgba(22, 27, 34, 255));
     stroke_rounded_rect(&mut pix, palm, 2.0, rgba(44, 54, 68, 255));
 
-    // Scroll wheel housing
+    // Scroll wheel housing (contains all 3 wheel pills cleanly)
     let wheel = RectBox {
-        x: 376.0,
+        x: 366.0,
         y: 294.0,
-        w: 50.0,
+        w: 70.0,
         h: 108.0,
         r: 14.0,
     };
     fill_rounded_rect(&mut pix, wheel, rgba(16, 20, 26, 255));
     stroke_rounded_rect(&mut pix, wheel, 1.5, rgba(64, 78, 96, 255));
 
-    // Keycap wells (01..20) with etched physical numbers
+    // Keycap wells (01..20) sized to contain pills and selection halos cleanly
     for c in &TARTARUS_CONTROLS {
         if c.group != ControlGroup::Key {
             continue;
         }
-        let kw = if c.name == "20" { 82.0 } else { 64.0 };
-        let kh = if c.name == "20" { 74.0 } else { 60.0 };
+        let kw = if c.name == "20" { 88.0 } else { 70.0 };
+        let kh = if c.name == "20" { 78.0 } else { 62.0 };
         let cap = RectBox {
             x: c.x - kw * 0.5,
-            y: c.y - kh * 0.45,
+            y: c.y - kh * 0.43,
             w: kw,
             h: kh,
             r: 10.0,
@@ -335,19 +335,20 @@ pub fn render_original_fallback_base() -> Pixmap {
         draw_centered_text(&mut pix, c.x, c.y - 11.0, c.name, 12.0, (142, 158, 178));
     }
 
-    // Thumb oval button base
+    // Thumb oval button base (pill well containing the 64x24 badge)
     if let Some(thumb) = control_by_name("Thumb") {
-        draw_circle(
-            &mut pix,
-            thumb.x,
-            thumb.y,
-            24.0,
-            Some(rgba(34, 42, 54, 255)),
-            Some((1.5, rgba(68, 82, 102, 255))),
-        );
+        let thumb_well = RectBox {
+            x: thumb.x - 38.0,
+            y: thumb.y - 18.0,
+            w: 76.0,
+            h: 36.0,
+            r: 14.0,
+        };
+        fill_rounded_rect(&mut pix, thumb_well, rgba(34, 42, 54, 255));
+        stroke_rounded_rect(&mut pix, thumb_well, 1.5, rgba(68, 82, 102, 255));
     }
 
-    // D-pad housing circle
+    // D-pad housing circle (contains all 4 directional pills cleanly)
     if let (Some(up), Some(left)) = (
         control_by_name("Pad \u{2191}"),
         control_by_name("Pad \u{2190}"),
@@ -356,7 +357,7 @@ pub fn render_original_fallback_base() -> Pixmap {
             &mut pix,
             up.x,
             left.y,
-            50.0,
+            66.0,
             Some(rgba(20, 26, 34, 255)),
             Some((1.5, rgba(58, 72, 90, 255))),
         );

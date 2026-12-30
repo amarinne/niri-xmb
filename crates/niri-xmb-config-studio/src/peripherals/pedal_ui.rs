@@ -17,14 +17,13 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2,
 };
 use niri_xmb::peripherals::model::{
-    PEDAL_SWITCHES, format_badge_studio, format_readable_studio, pedal_switch_by_id,
+    PEDAL_SWITCHES, PedalConfig, format_readable_studio, pedal_switch_by_id,
 };
 
 const MIC_PRESETS: &[(&str, &str)] = &[
     ("Mic Push-to-Talk", "MIC PTT"),
     ("Mic Mute Toggle", "MIC MUTE"),
     ("Mic Push-to-Mute", "MIC PTM"),
-    ("Disable", "NONE"),
 ];
 
 const KEY_PRESETS: &[(&str, &str)] = &[
@@ -32,7 +31,7 @@ const KEY_PRESETS: &[(&str, &str)] = &[
     ("F14", "F14"),
     ("F15", "F15"),
     ("Play", "PLAYPAUSE"),
-    ("Mute Audio", "MUTE"),
+    ("Mute", "MUTE"),
 ];
 
 impl StudioApp {
@@ -70,7 +69,7 @@ impl StudioApp {
         // Visual 3-pedal strip diagram (original vector illustration).
         let strip_group = open_group(ui, "pedal-strip", "Foot Pedals", false);
         let strip_resp = ui.vertical(|ui| {
-            self.pedal_visual_strip(ui, &snap);
+            self.pedal_visual_strip(ui);
         });
         close_group(ui, strip_group, strip_resp.response.rect);
 
@@ -97,35 +96,49 @@ impl StudioApp {
         if !self.peripherals.pedal_recording {
             return;
         }
-        let events = ctx.input(|i| i.events.clone());
-        for ev in events {
-            if let Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = ev
-            {
-                if key == Key::Escape {
-                    self.peripherals.pedal_recording = false;
-                    self.peripherals.pedal_notice = "Record Cancelled".to_string();
-                    return;
+        self.peripherals.suppress_nav_for_frame();
+        let mut captured: Option<Option<String>> = None;
+        ctx.input_mut(|input| {
+            input.events.retain(|ev| {
+                if captured.is_some() {
+                    return true;
                 }
-                if let Some(binding) = egui_key_to_binding(key, modifiers) {
-                    self.peripherals.pedal_recording = false;
+                if let Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+                {
+                    if *key == Key::Escape {
+                        captured = Some(None);
+                        return false;
+                    }
+                    if let Some(binding) = egui_key_to_binding(*key, *modifiers) {
+                        captured = Some(Some(binding));
+                        return false;
+                    }
+                }
+                true
+            });
+        });
+        if let Some(result) = captured {
+            self.peripherals.pedal_recording = false;
+            match result {
+                None => self.peripherals.post_pedal_notice("Record Cancelled"),
+                Some(binding) => {
                     let target = self.peripherals.selected_pedal.clone();
                     self.peripherals.apply_pedal_binding(&target, &binding);
-                    return;
                 }
             }
         }
     }
 
-    fn pedal_visual_strip(&mut self, ui: &mut Ui, snap: &MonitorSnapshot) {
+    fn pedal_visual_strip(&mut self, ui: &mut Ui) {
         let avail_w = ui.available_width();
         let gap = 12.0;
         let card_w = ((avail_w - gap * 2.0 - 1.0) / 3.0).max(160.0);
-        let card_h = 188.0;
+        let card_h = 176.0;
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
@@ -160,8 +173,8 @@ impl StudioApp {
 
                 // Foot-pedal treadle silhouette inside the card.
                 let treadle = Rect::from_min_max(
-                    Pos2::new(rect.left() + 22.0, rect.top() + 34.0),
-                    Pos2::new(rect.right() - 22.0, rect.bottom() - 52.0),
+                    Pos2::new(rect.left() + 20.0, rect.top() + 34.0),
+                    Pos2::new(rect.right() - 20.0, rect.bottom() - 20.0),
                 );
                 let (t_bg, t_bd, t_fg) = if is_off {
                     (TARTARUS_OFF_BG, TARTARUS_OFF_BORDER, TARTARUS_OFF)
@@ -177,9 +190,9 @@ impl StudioApp {
                     Stroke::new(1.5_f32, t_bd),
                     StrokeKind::Inside,
                 );
-                // Grip ribs on the foot treadle.
+                // Grip ribs on the upper half of the foot treadle.
                 for step in 1..=3 {
-                    let y = treadle.top() + treadle.height() * (step as f32 * 0.22);
+                    let y = treadle.top() + treadle.height() * (step as f32 * 0.19);
                     painter.line_segment(
                         [
                             Pos2::new(treadle.left() + 18.0, y),
@@ -189,7 +202,7 @@ impl StudioApp {
                     );
                 }
 
-                // Header label + switch channel hint.
+                // Header label + B100 switch channel (LMB / RMB / MMB).
                 painter.text(
                     Pos2::new(rect.left() + 12.0, rect.top() + 16.0),
                     Align2::LEFT_CENTER,
@@ -205,31 +218,14 @@ impl StudioApp {
                     TEXT_DIM,
                 );
 
-                // Badge on the treadle face.
+                // Show each pedal's readable assignment once on the treadle face.
                 painter.text(
-                    Pos2::new(treadle.center().x, treadle.bottom() - 20.0),
-                    Align2::CENTER_CENTER,
-                    format_badge_studio(&eff, false),
-                    FontId::proportional(14.0),
-                    t_fg,
-                );
-
-                // Readable assignment footer.
-                painter.text(
-                    Pos2::new(rect.center().x, rect.bottom() - 24.0),
+                    Pos2::new(treadle.center().x, treadle.bottom() - 24.0),
                     Align2::CENTER_CENTER,
                     format_readable_studio(&eff),
-                    FontId::proportional(11.0),
-                    if is_off { TEXT_MUTED } else { TEXT },
+                    FontId::proportional(13.5),
+                    t_fg,
                 );
-
-                if snap.pedal_remap.active && !is_off {
-                    painter.circle_filled(
-                        Pos2::new(rect.right() - 14.0, rect.bottom() - 14.0),
-                        4.0,
-                        OK,
-                    );
-                }
 
                 if resp.clicked() {
                     self.peripherals.select_pedal(sw.id);
@@ -266,7 +262,7 @@ impl StudioApp {
 
         ui.add_space(6.0);
 
-        // Primary mic presets row.
+        // Primary mic presets + Disable / Reset with consistent typography.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             for &(lbl, val) in MIC_PRESETS {
@@ -287,6 +283,15 @@ impl StudioApp {
                     self.peripherals.apply_pedal_binding(spec.id, val);
                 }
             }
+            let disable_btn = ui.add(
+                egui::Button::new(RichText::new("Disable").size(10.5))
+                    .min_size(Vec2::new(0.0, 24.0)),
+            );
+            self.note_content(&disable_btn);
+            if disable_btn.clicked() {
+                self.peripherals.pedal_recording = false;
+                self.peripherals.apply_pedal_binding(spec.id, "NONE");
+            }
             let reset_btn = ui.add(
                 egui::Button::new(RichText::new("Reset").size(10.5)).min_size(Vec2::new(0.0, 24.0)),
             );
@@ -300,7 +305,7 @@ impl StudioApp {
 
         ui.add_space(6.0);
 
-        // Custom key/combo entry + Record + Save.
+        // Custom key/combo entry + Record + Save (validation error anchored strictly to input).
         let mut commit = false;
         ui.horizontal(|ui| {
             let input_w = (ui.available_width() - 150.0).clamp(120.0, 320.0);
@@ -310,6 +315,15 @@ impl StudioApp {
                     .id(egui::Id::new("pedal-binding-input")),
             );
             self.note_content(&edit);
+            if edit.gained_focus() && self.peripherals.pedal_recording {
+                self.peripherals.pedal_recording = false;
+            }
+            if edit.changed() {
+                self.peripherals.pedal_input_feedback.clear();
+            }
+            if !self.peripherals.pedal_input_feedback.is_empty() {
+                crate::widgets::warn_hover(ui, edit.rect, &self.peripherals.pedal_input_feedback);
+            }
             if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 commit = true;
             }
@@ -332,10 +346,13 @@ impl StudioApp {
             self.note_content(&rec_btn);
             if rec_btn.clicked() {
                 self.peripherals.pedal_recording = !self.peripherals.pedal_recording;
-                self.peripherals.pedal_feedback.clear();
+                self.peripherals.pedal_input_feedback.clear();
                 if self.peripherals.pedal_recording {
-                    self.peripherals.pedal_notice =
-                        "Press Desired Key or Combo (Esc Cancels)".to_string();
+                    ui.ctx().memory_mut(|m| {
+                        m.surrender_focus(egui::Id::new("pedal-binding-input"));
+                    });
+                    self.peripherals
+                        .post_pedal_notice("Press Key or Combo (Esc Cancels)");
                 }
             }
 
@@ -345,9 +362,6 @@ impl StudioApp {
                     .min_size(Vec2::new(56.0, 24.0)),
             );
             self.note_content(&save_btn);
-            if !self.peripherals.pedal_feedback.is_empty() {
-                crate::widgets::warn_hover(ui, save_btn.rect, &self.peripherals.pedal_feedback);
-            }
             if save_btn.clicked() {
                 commit = true;
             }
@@ -386,17 +400,15 @@ impl StudioApp {
             .inner_margin(egui::Margin::symmetric(10, 6));
         let resp = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let summary = if !self.peripherals.pedal_notice.is_empty() {
-                self.peripherals.pedal_notice.clone()
-            } else if snap.pedal_remap.active {
-                format!(
-                    "B100 Isolated · PID {} · Other Mice Untouched",
-                    snap.pedal_remap.pid.unwrap_or(0)
-                )
-            } else if snap.pedal_connected {
-                "B100 Connected · Remap Off".to_string()
+            let assigned = self.peripherals.pedal.active_count();
+            let summary = if let Some(notice) = self.peripherals.active_pedal_notice() {
+                notice.to_string()
+            } else if assigned == 0 {
+                "No Pedals Assigned".to_string()
+            } else if assigned == 1 {
+                "1 Pedal Assigned".to_string()
             } else {
-                "B100 Not Connected · Other Mice Untouched".to_string()
+                format!("{assigned} Pedals Assigned")
             };
 
             let wide = ui.available_width() >= 560.0;
@@ -421,6 +433,7 @@ impl StudioApp {
 
     fn pedal_footer_buttons(&mut self, ui: &mut Ui, snap: &MonitorSnapshot, rtl: bool) {
         let niri_exe = resolve_niri_xmb_bin(&self.niri_xmb);
+        let can_reset = self.peripherals.pedal != PedalConfig::default();
         let draw_toggle = |app: &mut Self, ui: &mut Ui| {
             let (btn_lbl, btn_fill) = if snap.pedal_remap.active {
                 ("Stop Remap", TARTARUS_DANGER_BG)
@@ -432,18 +445,22 @@ impl StudioApp {
                 egui::Button::new(RichText::new(btn_lbl).strong()).fill(btn_fill),
             );
             if !snap.pedal_connected && !snap.pedal_remap.active {
-                toggle_btn = toggle_btn.on_disabled_hover_text("Connect Logitech B100 (046d:c077)");
+                toggle_btn = toggle_btn.on_disabled_hover_text("Connect Logitech B100");
             }
             app.note_content(&toggle_btn);
-            if !app.peripherals.pedal_feedback.is_empty() {
-                crate::widgets::warn_hover(ui, toggle_btn.rect, &app.peripherals.pedal_feedback);
+            if !app.peripherals.pedal_action_feedback.is_empty() {
+                crate::widgets::warn_hover(
+                    ui,
+                    toggle_btn.rect,
+                    &app.peripherals.pedal_action_feedback,
+                );
             }
             if toggle_btn.clicked() {
                 app.peripherals.toggle_pedal_remap(&niri_exe);
             }
         };
         let draw_reset = |app: &mut Self, ui: &mut Ui| {
-            let reset_all = ui.button("Reset All");
+            let reset_all = ui.add_enabled(can_reset, egui::Button::new("Reset All"));
             app.note_content(&reset_all);
             if reset_all.clicked() {
                 app.peripherals.reset_all_pedals();
