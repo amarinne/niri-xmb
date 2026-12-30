@@ -14,6 +14,7 @@ pub mod gamepad_hat;
 pub mod icons;
 pub mod model;
 pub mod paths;
+pub mod peripherals;
 pub mod preview;
 pub mod render;
 pub mod surface;

@@ -599,7 +599,7 @@ mod headless_layout_tests {
             harness.state().buttons.dock_target().is_none(),
             "switching tabs closes the dock, like a click"
         );
-        // Close goes out one level, to the rail; Down moves to FlyDigi without wrap.
+        // Close goes out one level, to the rail; Down moves to the bottom (Tartarus) without wrap.
         key(&mut harness, egui::Key::Escape);
         assert_eq!(
             current_kind(&harness),
@@ -607,10 +607,16 @@ mod headless_layout_tests {
         );
         key(&mut harness, egui::Key::ArrowDown);
         key(&mut harness, egui::Key::ArrowDown);
+        key(&mut harness, egui::Key::ArrowDown);
+        assert_eq!(
+            current_kind(&harness),
+            Some(NodeKind::Section(Section::Tartarus.index())),
+            "down stops at the bottom of the rail without wrapping"
+        );
+        key(&mut harness, egui::Key::ArrowUp);
         assert_eq!(
             current_kind(&harness),
             Some(NodeKind::Section(Section::FlyDigi.index())),
-            "down stops at the bottom of the rail without wrapping"
         );
         key(&mut harness, egui::Key::Enter);
         assert_eq!(harness.state().section, Section::FlyDigi);

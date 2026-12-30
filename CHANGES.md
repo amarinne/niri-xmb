@@ -1,5 +1,9 @@
 # Changes
 
+## Unreleased
+
+- Add Razer Tartarus Pro visual mapper and Logitech B100 foot pedal mic controls in a dedicated `Tartarus` section with CLI parity (`niri-xmb tartarus`, `niri-xmb pedal`).
+
 ## 0.5.0 (2026-12-30)
 
 - Keep the active gamepad mode across a daemon restart (including Config Studio Hot Save) when `gamepad.mode.default` is unchanged; fresh logins, reboots, and explicit default-mode changes start in `gamepad.mode.default`.

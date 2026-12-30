@@ -24,6 +24,10 @@ impl Section {
         match self {
             Self::Popup => PopupTab::ALL.iter().map(|tab| tab.label()).collect(),
             Self::Controller => ControllerTab::ALL.iter().map(|tab| tab.label()).collect(),
+            Self::Tartarus => crate::peripherals::TartarusTab::ALL
+                .iter()
+                .map(|tab| tab.label())
+                .collect(),
             Self::Bars | Self::Keyboard | Self::FlyDigi => Vec::new(),
         }
     }
@@ -37,6 +41,9 @@ impl StudioApp {
             Section::Controller if self.gamepad_enabled() => ControllerTab::ALL
                 .iter()
                 .position(|tab| *tab == self.controller_tab),
+            Section::Tartarus => crate::peripherals::TartarusTab::ALL
+                .iter()
+                .position(|tab| *tab == self.peripherals.tab),
             Section::Controller | Section::Bars | Section::Keyboard | Section::FlyDigi => None,
         }
     }
@@ -60,6 +67,11 @@ impl StudioApp {
                     && *tab != self.controller_tab
                 {
                     self.select_controller_tab(*tab);
+                }
+            }
+            Section::Tartarus => {
+                if let Some(tab) = crate::peripherals::TartarusTab::ALL.get(page) {
+                    self.peripherals.set_tab(*tab);
                 }
             }
             Section::Bars | Section::Keyboard | Section::FlyDigi => {}

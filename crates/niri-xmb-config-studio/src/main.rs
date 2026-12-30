@@ -26,6 +26,7 @@ mod layout_scale;
 mod live;
 mod model;
 mod osk;
+mod peripherals;
 mod prefs;
 mod preview;
 mod sections;
@@ -142,15 +143,17 @@ enum Section {
     Keyboard,
     Controller,
     FlyDigi,
+    Tartarus,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str); 5] = [
+    const ALL: [(Section, &'static str); 6] = [
         (Self::Popup, "Panel"),
         (Self::Bars, "Bars"),
         (Self::Keyboard, "Keyboard"),
         (Self::Controller, "Controller"),
         (Self::FlyDigi, "FlyDigi"),
+        (Self::Tartarus, "Tartarus"),
     ];
 
     pub(crate) const fn pref_key(self) -> &'static str {
@@ -160,6 +163,7 @@ impl Section {
             Self::Keyboard => "keyboard",
             Self::Controller => "controller",
             Self::FlyDigi => "flydigi",
+            Self::Tartarus => "tartarus",
         }
     }
 
@@ -170,6 +174,7 @@ impl Section {
             "keyboard" => Self::Keyboard,
             "controller" => Self::Controller,
             "flydigi" => Self::FlyDigi,
+            "tartarus" => Self::Tartarus,
             _ => Self::Popup,
         }
     }
@@ -382,6 +387,8 @@ struct StudioApp {
     ui_epoch: u64,
     /// FlyDigi device page; talks to the controller over USB on a worker thread.
     flydigi: flydigi::Page,
+    /// Razer Tartarus Pro and Logitech B100 foot pedal state in the `Tartarus` section.
+    pub(crate) peripherals: peripherals::PeripheralsState,
     /// Navigation tree and focus path, driven by the eight verbs.
     focus: focus::FocusEngine,
     /// Whether an egui-native widget held focus after the content build, so
@@ -506,6 +513,7 @@ impl StudioApp {
             selected: Template::Xbox.default_control(),
             controller_tab: ControllerTab::Bindings,
             buttons: bindings::PageState::default(),
+            peripherals: peripherals::PeripheralsState::default(),
             popup_tab: PopupTab::PanelPlacements,
             source_prompt: None,
             error: String::new(),
@@ -604,6 +612,7 @@ impl StudioApp {
     /// The next frame derives validation and link targets from the current model.
     pub(crate) fn invalidate_transient_ui(&mut self) {
         self.source_prompt = None;
+        self.peripherals.cancel_transient_modes();
         self.invalidate_validation_cache();
         self.selected_point = None;
         self.ui_epoch = self.ui_epoch.wrapping_add(1);
@@ -629,6 +638,10 @@ impl StudioApp {
 
     pub(crate) fn is_busy(&self) -> bool {
         self.save_in_flight || self.restart_in_flight
+    }
+
+    pub(crate) fn peripherals_recording(&self) -> bool {
+        self.section == Section::Tartarus && self.peripherals.is_recording()
     }
 
     fn has_modal_overlay(&self) -> bool {
@@ -1869,7 +1882,9 @@ impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // One layout at the authored width: scale it with the window, and
         // keep Ctrl+plus/minus as a multiplier on top of that scale.
-        if let Some(key) = layout_scale::zoom_key(ctx) {
+        if !self.peripherals_recording()
+            && let Some(key) = layout_scale::zoom_key(ctx)
+        {
             self.user_zoom = layout_scale::apply_zoom_key(self.user_zoom, key);
             prefs::store_user_zoom(self.user_zoom);
         }
@@ -1912,7 +1927,7 @@ impl eframe::App for StudioApp {
         self.sync_model_changes(
             pointer_down || focused_model_text.is_some() || self.field_edit.is_some(),
         );
-        let (undo, redo, save) = if self.has_modal_overlay() {
+        let (undo, redo, save) = if self.has_modal_overlay() || self.peripherals_recording() {
             (false, false, false)
         } else {
             ctx.input_mut(|input| {
@@ -1971,7 +1986,9 @@ impl eframe::App for StudioApp {
                 .into_iter()
                 .map(verbs::PadInput::from),
         );
-        self.handle_nav_keys(ctx, native_before, popup_before, pad);
+        if !self.peripherals.take_nav_suppressed() {
+            self.handle_nav_keys(ctx, native_before, popup_before, pad);
+        }
         let collapsed = ctx
             .data(|data| data.get_temp::<BTreeMap<String, bool>>(widgets::collapse_state_id()))
             .unwrap_or_default();
@@ -2021,6 +2038,7 @@ impl eframe::App for StudioApp {
                 | Section::Keyboard
                 | Section::Controller
                 | Section::FlyDigi
+                | Section::Tartarus
         ) {
             ctx.request_repaint_after(Duration::from_millis(500));
         }

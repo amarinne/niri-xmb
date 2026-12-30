@@ -46,7 +46,8 @@ struct Known {
 /// the small sizes; no entries remain.
 const KNOWN_VIOLATIONS: &[Known] = &[];
 
-/// Every page: Panel (4 tabs), Bars, Keyboard, Controller (4 tabs), and FlyDigi (fixture).
+/// Every page: Panel (4 tabs), Bars, Keyboard, Controller (4 tabs), FlyDigi
+/// (fixture), and Tartarus (2 tabs, fixture).
 fn pages() -> Vec<(Section, Option<usize>)> {
     let mut pages: Vec<(Section, Option<usize>)> = (0..PopupTab::ALL.len())
         .map(|page| (Section::Popup, Some(page)))
@@ -55,6 +56,9 @@ fn pages() -> Vec<(Section, Option<usize>)> {
     pages.push((Section::Keyboard, None));
     pages.extend((0..ControllerTab::ALL.len()).map(|page| (Section::Controller, Some(page))));
     pages.push((Section::FlyDigi, None));
+    pages.extend(
+        (0..crate::peripherals::TartarusTab::ALL.len()).map(|page| (Section::Tartarus, Some(page))),
+    );
     pages
 }
 
@@ -62,6 +66,9 @@ fn page_name(section: Section, page: Option<usize>) -> String {
     match (section, page) {
         (Section::Controller, Some(page)) => format!("Controller/{:?}", ControllerTab::ALL[page]),
         (Section::Popup, Some(page)) => format!("Popup/{:?}", PopupTab::ALL[page]),
+        (Section::Tartarus, Some(page)) => {
+            format!("Tartarus/{:?}", crate::peripherals::TartarusTab::ALL[page])
+        }
         _ => format!("{section:?}"),
     }
 }
@@ -76,6 +83,9 @@ fn open_page(harness: &mut Harness<StudioApp>, section: Section, page: Option<us
         match (section, page) {
             (Section::Controller, Some(page)) => app.controller_tab = ControllerTab::ALL[page],
             (Section::Popup, Some(page)) => app.popup_tab = PopupTab::ALL[page],
+            (Section::Tartarus, Some(page)) => {
+                app.peripherals.tab = crate::peripherals::TartarusTab::ALL[page];
+            }
             _ => {}
         }
     }
@@ -86,8 +96,8 @@ fn open_page(harness: &mut Harness<StudioApp>, section: Section, page: Option<us
     }
 }
 
-/// A harness at `size` with the FlyDigi fixture loaded, so every page has
-/// content. `name` must sort before `themes` (see `journey_config`).
+/// A harness at `size` with the FlyDigi and Tartarus fixtures loaded, so every
+/// page has content. `name` must sort before `themes` (see `journey_config`).
 fn lint_harness(name: &str, size: [f32; 2]) -> Harness<'static, StudioApp> {
     let mut harness = require_harness(size, journey_config(name));
     harness.state_mut().model["gamepad"]["enabled"] = serde_json::json!(true);
@@ -97,6 +107,17 @@ fn lint_harness(name: &str, size: [f32; 2]) -> Harness<'static, StudioApp> {
             slot: 0,
             focus: Some("all".to_string()),
         });
+    harness.state_mut().peripherals.seed_fixture(
+        niri_xmb::peripherals::model::factory_defaults_map(),
+        std::collections::BTreeMap::new(),
+        niri_xmb::peripherals::model::PedalConfig::default(),
+        crate::peripherals::MonitorSnapshot {
+            tartarus_connected: true,
+            pedal_connected: true,
+            ..crate::peripherals::MonitorSnapshot::default()
+        },
+        false,
+    );
     harness.step();
     harness
 }
@@ -242,6 +263,10 @@ fn ux_tab_strip_and_chrome_stay_put() {
         for (section, tabs) in [
             (Section::Controller, ControllerTab::ALL.len()),
             (Section::Popup, PopupTab::ALL.len()),
+            (
+                Section::Tartarus,
+                crate::peripherals::TartarusTab::ALL.len(),
+            ),
         ] {
             let mut first: Option<(String, Rects)> = None;
             for tab in 0..tabs {
@@ -451,6 +476,10 @@ fn close_everything(harness: &mut Harness<StudioApp>, section: Section, page: Op
                 })))
         || (section == Section::Popup
             && page.is_some_and(|page| harness.state().popup_tab != PopupTab::ALL[page]))
+        || (section == Section::Tartarus
+            && page.is_some_and(|page| {
+                harness.state().peripherals.tab != crate::peripherals::TartarusTab::ALL[page]
+            }))
     {
         open_page(harness, section, page);
     }
